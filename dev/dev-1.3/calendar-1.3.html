@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>Kalendarz Lekcji</title>
-  
+
   <script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
   <link href="https://cdn.jsdelivr.net/npm/fullcalendar@6.1.10/index.global.min.css" rel="stylesheet" />
   <script src="https://cdn.jsdelivr.net/npm/fullcalendar@6.1.10/index.global.min.js"></script>
@@ -20,6 +20,7 @@
       --text-muted: #9aa0a6;
       --success: #1e8e3e;
       --danger: #d93025;
+      --warning: #e37400;
     }
 
     * { box-sizing: border-box; }
@@ -53,7 +54,6 @@
       border: 1px solid var(--border);
     }
 
-    /* FullCalendar Dark Theme & Pełna wysokość */
     .fc {
       height: 100% !important;
       --fc-border-color: var(--border);
@@ -63,7 +63,7 @@
       --fc-today-bg-color: rgba(26, 115, 232, 0.08);
       font-size: 13px;
     }
-    
+
     .fc .fc-toolbar {
       display: flex;
       flex-wrap: wrap;
@@ -94,14 +94,13 @@
     .fc-col-header-cell-cushion { color: var(--text-muted); padding: 6px 0; text-decoration: none; }
     .fc-timegrid-slot-label-cushion { color: var(--text-muted); font-size: 11px; }
 
-    /* Zwiększenie czytelności kafelków na telefonie */
     .fc-timegrid-event {
       border-radius: 4px;
       padding: 2px 4px;
       font-size: 12px;
     }
 
-    /* Modal Formularza */
+    /* Modale */
     .modal-overlay {
       display: none;
       position: fixed;
@@ -122,7 +121,7 @@
       max-width: 440px;
       box-shadow: 0 10px 25px rgba(0,0,0,0.6);
       overflow: hidden;
-      max-height: 90vh;
+      max-height: 92vh;
       display: flex;
       flex-direction: column;
     }
@@ -186,10 +185,46 @@
       gap: 8px;
     }
 
+    .repeat-box {
+      background: #1c1c25;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .repeat-preview {
+      font-size: 12px;
+      color: #8ab4f8;
+    }
+
+    .series-badge {
+      display: none;
+      background: rgba(26, 115, 232, 0.16);
+      border: 1px solid rgba(138, 180, 248, 0.4);
+      color: #8ab4f8;
+      padding: 6px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+    }
+
+    .warning-box {
+      display: none;
+      background: rgba(227, 116, 0, 0.16);
+      border: 1px solid var(--warning);
+      color: #fdd663;
+      padding: 8px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      line-height: 1.4;
+    }
+
     .checkbox-row {
       display: flex;
       gap: 20px;
-      padding: 6px 0;
+      padding: 4px 0;
     }
     .checkbox-label {
       display: flex;
@@ -210,18 +245,31 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 8px;
+    }
+
+    .delete-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
     }
 
     .btn {
-      padding: 9px 16px;
+      padding: 9px 14px;
       border-radius: 6px;
       font-size: 13px;
       font-weight: 600;
       cursor: pointer;
       border: none;
+      text-align: center;
+    }
+    .btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
     }
     .btn-primary { background: var(--primary); color: white; }
     .btn-danger { background: var(--danger); color: white; }
+    .btn-warning { background: var(--warning); color: white; }
     .btn-secondary { background: #343444; color: white; }
 
     @media (max-width: 600px) {
@@ -246,19 +294,22 @@
   <div id="calendar"></div>
 </div>
 
-<!-- Modal Formularza -->
+<!-- Modal dodawania / edycji -->
 <div class="modal-overlay" id="eventModal">
   <div class="modal-card">
     <div class="modal-header">
       <span id="modalTitle">Zaplanuj lekcję</span>
-      <button class="modal-close" onclick="closeModal()">&times;</button>
+      <button class="modal-close" onclick="closeModal()">×</button>
     </div>
     <div class="modal-body">
       <input type="hidden" id="editRowId" value="">
+      <input type="hidden" id="editSeriesId" value="">
+
+      <div class="series-badge" id="seriesBadge"></div>
 
       <div class="form-group">
         <label>Uczeń</label>
-        <select id="studentSelect" class="form-control" onchange="onStudentChange()">
+        <select id="studentSelect" class="form-control" onchange="recalculateAmount()">
           <option value="">-- Wybierz ucznia --</option>
         </select>
       </div>
@@ -274,10 +325,28 @@
         </div>
       </div>
 
+      <div class="repeat-box" id="repeatSection">
+        <div class="form-row">
+          <div class="form-group">
+            <label>Liczba lekcji</label>
+            <input type="number" id="repeatCount" class="form-control" min="1" max="52" value="1" oninput="updateRepeatPreview()">
+          </div>
+          <div class="form-group">
+            <label>Powtarzaj</label>
+            <select id="repeatInterval" class="form-control" onchange="updateRepeatPreview()">
+              <option value="7">Co tydzień</option>
+              <option value="14">Co 2 tygodnie</option>
+              <option value="1">Codziennie</option>
+            </select>
+          </div>
+        </div>
+        <div class="repeat-preview" id="repeatPreview"></div>
+      </div>
+
       <div class="form-row">
         <div class="form-group">
           <label>Godzin (auto)</label>
-          <input type="number" step="0.5" id="hoursCount" class="form-control" readonly style="opacity: 0.65;">
+          <input type="number" step="0.25" id="hoursCount" class="form-control" readonly style="opacity: 0.65;">
         </div>
         <div class="form-group">
           <label>Kwota (auto)</label>
@@ -309,17 +378,557 @@
       </div>
     </div>
     <div class="modal-footer">
-      <button class="btn btn-danger" id="btnDelete" onclick="deleteLesson()" style="display: none;">Usuń</button>
+      <button class="btn btn-danger" id="btnDelete" onclick="onDeleteClick()" style="display: none;">Usuń</button>
       <div style="display: flex; gap: 8px; margin-left: auto;">
         <button class="btn btn-secondary" onclick="closeModal()">Anuluj</button>
-        <button class="btn btn-primary" onclick="saveLesson()">Zapisz</button>
+        <button class="btn btn-primary" id="btnSave" onclick="saveLesson()">Zapisz</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Modal usuwania serii -->
+<div class="modal-overlay" id="deleteSeriesModal">
+  <div class="modal-card" style="max-width: 380px;">
+    <div class="modal-header">
+      <span>Usuwanie lekcji z serii</span>
+      <button class="modal-close" onclick="closeDeleteSeriesModal()">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="warning-box" id="deleteSeriesWarning"></div>
+      <div class="delete-actions">
+        <button class="btn btn-secondary" id="btnDelSingle" onclick="executeSeriesDelete('single')">Usuń tylko tę lekcję</button>
+        <button class="btn btn-warning" id="btnDelFuture" onclick="executeSeriesDelete('future')">Usuń tę i przyszłe</button>
+        <button class="btn btn-danger" id="btnDelAll" onclick="executeSeriesDelete('all')">Usuń całą serię</button>
+        <button class="btn btn-secondary" onclick="closeDeleteSeriesModal()" style="margin-top: 4px; opacity: 0.8;">Anuluj</button>
       </div>
     </div>
   </div>
 </div>
 
 <script>
-  let _0x9f257c;let calendar=null;_0x9f257c='\u006D\u0071\u006D\u0066\u0069\u0062';let cachedRecords=null;let allStudents=[];let studentsMap={};let _0x3f4cd;let hasSetInitialDate=false;_0x3f4cd=(837502^837502)+(404222^404222);function toLocalISO(date){if(!date||isNaN(date['\u0067\u0065\u0074\u0054\u0069\u006D\u0065']()))return'';const _0xdbe=n=>String(n)['\u0070\u0061\u0064\u0053\u0074\u0061\u0072\u0074'](594493^594495,"\u0030");return`${date['\u0067\u0065\u0074\u0046\u0075\u006C\u006C\u0059\u0065\u0061\u0072']()}-${_0xdbe(date['\u0067\u0065\u0074\u004D\u006F\u006E\u0074\u0068']()+(397979^397978))}-${_0xdbe(date['\u0067\u0065\u0074\u0044\u0061\u0074\u0065']())}T${_0xdbe(date['\u0067\u0065\u0074\u0048\u006F\u0075\u0072\u0073']())}:${_0xdbe(date['\u0067\u0065\u0074\u004D\u0069\u006E\u0075\u0074\u0065\u0073']())}`;}function parseDateValue(val,_0x3831ed){if(!val)return null;if(typeof val==="rebmun".split("").reverse().join("")){return new Date(val>10000000000?val:val*(764364^764452));}const d=new Date(val);_0x3831ed=133849^133850;return isNaN(d['\u0067\u0065\u0074\u0054\u0069\u006D\u0065']())?null:d;}async function loadStudents(){try{const _0xef_0xb74=await grist['\u0064\u006F\u0063\u0041\u0070\u0069']['\u0066\u0065\u0074\u0063\u0068\u0054\u0061\u0062\u006C\u0065']("eiwoinzcU".split("").reverse().join(""));allStudents=[];studentsMap={};let _0xf396e;const _0xbf82b=_0xef_0xb74['\u0069\u0064']['\u006C\u0065\u006E\u0067\u0074\u0068'];_0xf396e=(342874^342873)+(182868^182867);for(let i=370403^370403;i<_0xbf82b;i++){const _0x41fb1e={"id":_0xef_0xb74['\u0069\u0064'][i],'\u006E\u0061\u006D\u0065':_0xef_0xb74['\u0049\u006D\u0069\u0065\u005F\u0069\u005F\u006E\u0061\u007A\u0077\u0069\u0073\u006B\u006F'][i],"rate":Number(_0xef_0xb74['\u0053\u0074\u0061\u0077\u006B\u0061\u005F\u0068\u005F']?_0xef_0xb74['\u0053\u0074\u0061\u0077\u006B\u0061\u005F\u0068\u005F'][i]:_0xef_0xb74['\u0053\u0074\u0061\u0077\u006B\u0061']?_0xef_0xb74['\u0053\u0074\u0061\u0077\u006B\u0061'][i]:604556^604648)||300207^300235,"active":Boolean(_0xef_0xb74['\u0041\u006B\u0074\u0079\u0077\u006E\u0079'][i])};studentsMap[_0x41fb1e['\u0069\u0064']]=_0x41fb1e;studentsMap[_0x41fb1e['\u006E\u0061\u006D\u0065']['\u0074\u0072\u0069\u006D']()]=_0x41fb1e;allStudents['\u0070\u0075\u0073\u0068'](_0x41fb1e);}populateStudentSelect();}catch(e){console['\u0065\u0072\u0072\u006F\u0072']("\u0042\u0142\u0105\u0064\u0020\u0070\u006F\u0062\u0069\u0065\u0072\u0061\u006E\u0069\u0061\u0020\u0075\u0063\u007A\u006E\u0069\u00F3\u0077\u003A",e);}}function populateStudentSelect(selectedStudentId=null){var _0x21b=(671360^671362)+(355903^355895);const _0xacf0f=document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("\u0073\u0074\u0075\u0064\u0065\u006E\u0074\u0053\u0065\u006C\u0065\u0063\u0074");_0x21b=(849425^849424)+(473944^473947);_0xacf0f['\u0069\u006E\u006E\u0065\u0072\u0048\u0054\u004D\u004C']=">noitpo/<-- ainzcu zreibyW -->\"\"=eulav noitpo<".split("").reverse().join("");allStudents['\u0066\u006F\u0072\u0045\u0061\u0063\u0068'](st=>{if(st['\u0061\u0063\u0074\u0069\u0076\u0065']||selectedStudentId&&Number(selectedStudentId)===Number(st['\u0069\u0064'])){let _0x44bdbb;const _0x635ffe=document['\u0063\u0072\u0065\u0061\u0074\u0065\u0045\u006C\u0065\u006D\u0065\u006E\u0074']("\u006F\u0070\u0074\u0069\u006F\u006E");_0x44bdbb='\u0064\u0069\u006A\u0064\u006A\u006F';_0x635ffe['\u0076\u0061\u006C\u0075\u0065']=st['\u0069\u0064'];_0x635ffe['\u0074\u0065\u0078\u0074\u0043\u006F\u006E\u0074\u0065\u006E\u0074']=`${st['\u006E\u0061\u006D\u0065']} (${st['\u0072\u0061\u0074\u0065']} zł/h)${!st['\u0061\u0063\u0074\u0069\u0076\u0065']?"\u0020\u005B\u004E\u0069\u0065\u0061\u006B\u0074\u0079\u0077\u006E\u0079\u005D":''}`;_0xacf0f['\u0061\u0070\u0070\u0065\u006E\u0064\u0043\u0068\u0069\u006C\u0064'](_0x635ffe);}});if(selectedStudentId){_0xacf0f['\u0076\u0061\u006C\u0075\u0065']=String(selectedStudentId);}}function renderEvents(records){if(!calendar||!records)return;const _0xf_0x9a3=[];var _0xgde=(853065^853070)+(645998^645992);let _0x336f8b=null;_0xgde='\u006F\u0068\u0068\u006F\u0068\u006C';records['\u0066\u006F\u0072\u0045\u0061\u0063\u0068'](row=>{const _0xc_0x2cd=row['\u0044\u0061\u0074\u0061\u005F\u0072\u006F\u007A\u0070\u006F\u0063\u007A\u0065\u0063\u0069\u0061']||row["\u0044\u0061\u0074\u0061\u0020\u0072\u006F\u007A\u0070\u006F\u0063\u007A\u0119\u0063\u0069\u0061"];const _0x311c=row['\u0044\u0061\u0074\u0061\u005F\u007A\u0061\u006B\u006F\u006E\u0063\u007A\u0065\u006E\u0069\u0061']||row['Data zakończenia'];const _0xcab=parseDateValue(_0xc_0x2cd);var _0xa14f=(450931^450933)+(570390^570388);let _0x494adf=parseDateValue(_0x311c);_0xa14f='\u006B\u0071\u006D\u006B\u0064\u006F';if(!_0xcab)return;if(!_0x494adf){_0x494adf=new Date(_0xcab['\u0067\u0065\u0074\u0054\u0069\u006D\u0065']()+3600000);}if(!_0x336f8b||_0xcab>_0x336f8b){_0x336f8b=_0xcab;}const _0xbb802d=Boolean(row['\u005A\u0072\u0065\u0061\u006C\u0069\u007A\u006F\u0077\u0061\u006E\u006F']);const _0xa5fc3c=Boolean(row['\u0043\u007A\u0079\u005F\u007A\u0061\u0070\u006C\u0061\u0063\u006F\u006E\u006F']||row['\u005F\u0043\u007A\u0079\u005F\u007A\u0061\u0070\u006C\u0061\u0063\u006F\u006E\u006F']||row["\u0024\u0043\u007A\u0079\u005F\u007A\u0061\u0070\u006C\u0061\u0063\u006F\u006E\u006F"]);const _0xec0gg=row['\u0049\u006D\u0069\u0065\u005F\u0069\u005F\u006E\u0061\u007A\u0077\u0069\u0073\u006B\u006F\u005F\u0074\u0065\u0078\u0074']||row['\u0049\u006D\u0069\u0065\u005F\u0069\u005F\u006E\u0061\u007A\u0077\u0069\u0073\u006B\u006F']||"ajckeL".split("").reverse().join("");let _0x74910a;let _0x3994a="\u0023\u0035\u0066\u0036\u0033\u0036\u0038";_0x74910a='\u0067\u0070\u006C\u006B\u0064\u0071';if(_0xbb802d&&_0xa5fc3c)_0x3994a="e3e8e1#".split("").reverse().join("");else if(_0xbb802d&&!_0xa5fc3c)_0x3994a="\u0023\u0064\u0039\u0033\u0030\u0032\u0035";_0xf_0x9a3['\u0070\u0075\u0073\u0068']({"id":String(row['\u0069\u0064']),'\u0074\u0069\u0074\u006C\u0065':`${_0xec0gg}${row['\u004E\u006F\u0074\u0061\u0074\u006B\u0069']?" - ".split("").reverse().join("")+row['\u004E\u006F\u0074\u0061\u0074\u006B\u0069']:''}`,'\u0073\u0074\u0061\u0072\u0074':_0xcab,'\u0065\u006E\u0064':_0x494adf,"backgroundColor":_0x3994a,'\u0062\u006F\u0072\u0064\u0065\u0072\u0043\u006F\u006C\u006F\u0072':_0x3994a,'\u0065\u0078\u0074\u0065\u006E\u0064\u0065\u0064\u0050\u0072\u006F\u0070\u0073':{'\u0072\u0061\u0077':row}});});calendar['\u0072\u0065\u006D\u006F\u0076\u0065\u0041\u006C\u006C\u0045\u0076\u0065\u006E\u0074\u0073']();calendar['\u0061\u0064\u0064\u0045\u0076\u0065\u006E\u0074\u0053\u006F\u0075\u0072\u0063\u0065'](_0xf_0x9a3);if(!hasSetInitialDate&&_0x336f8b){calendar['\u0067\u006F\u0074\u006F\u0044\u0061\u0074\u0065'](_0x336f8b);hasSetInitialDate=!![];}}grist['\u006F\u006E\u0052\u0065\u0063\u006F\u0072\u0064\u0073'](records=>{cachedRecords=records||[];if(calendar){renderEvents(cachedRecords);}});document['\u0061\u0064\u0064\u0045\u0076\u0065\u006E\u0074\u004C\u0069\u0073\u0074\u0065\u006E\u0065\u0072']("dedaoLtnetnoCMOD".split("").reverse().join(""),async()=>{grist['\u0072\u0065\u0061\u0064\u0079']({'\u0072\u0065\u0071\u0075\u0069\u0072\u0065\u0064\u0041\u0063\u0063\u0065\u0073\u0073':"\u0066\u0075\u006C\u006C"});await loadStudents();const isMobile=window['\u0069\u006E\u006E\u0065\u0072\u0057\u0069\u0064\u0074\u0068']<(460634^459866);var _0x1bb=(924572^924572)+(432720^432729);const calendarEl=document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("\u0063\u0061\u006C\u0065\u006E\u0064\u0061\u0072");_0x1bb="gohmgi".split("").reverse().join("");calendar=new FullCalendar['\u0043\u0061\u006C\u0065\u006E\u0064\u0061\u0072'](calendarEl,{'\u006C\u006F\u0063\u0061\u006C\u0065':"\u0070\u006C","initialView":isMobile?"\u0074\u0069\u006D\u0065\u0047\u0072\u0069\u0064\u0044\u0061\u0079":"\u0074\u0069\u006D\u0065\u0047\u0072\u0069\u0064\u0057\u0065\u0065\u006B","height":"\u0031\u0030\u0030\u0025","expandRows":!![],'\u0068\u0065\u0061\u0064\u0065\u0072\u0054\u006F\u006F\u006C\u0062\u0061\u0072':{"left":'prev,next today','\u0063\u0065\u006E\u0074\u0065\u0072':"\u0074\u0069\u0074\u006C\u0065",'\u0072\u0069\u0067\u0068\u0074':isMobile?"\u0074\u0069\u006D\u0065\u0047\u0072\u0069\u0064\u0044\u0061\u0079\u002C\u0074\u0069\u006D\u0065\u0047\u0072\u0069\u0064\u0057\u0065\u0065\u006B":"\u0074\u0069\u006D\u0065\u0047\u0072\u0069\u0064\u0057\u0065\u0065\u006B\u002C\u0074\u0069\u006D\u0065\u0047\u0072\u0069\u0064\u0044\u0061\u0079\u002C\u006C\u0069\u0073\u0074\u0057\u0065\u0065\u006B"},"slotMinTime":"\u0030\u0037\u003A\u0030\u0030\u003A\u0030\u0030",'\u0073\u006C\u006F\u0074\u004D\u0061\u0078\u0054\u0069\u006D\u0065':"\u0032\u0032\u003A\u0030\u0030\u003A\u0030\u0030",'\u0061\u006C\u006C\u0044\u0061\u0079\u0053\u006C\u006F\u0074':false,"selectable":!![],'\u0073\u0065\u006C\u0065\u0063\u0074\u004D\u0069\u0072\u0072\u006F\u0072':!![],"editable":!![],'\u0064\u0065\u0066\u0061\u0075\u006C\u0074\u0054\u0069\u006D\u0065\u0064\u0045\u0076\u0065\u006E\u0074\u0044\u0075\u0072\u0061\u0074\u0069\u006F\u006E':'01:00:00',"snapDuration":"\u0030\u0030\u003A\u0033\u0030\u003A\u0030\u0030",'\u006C\u006F\u006E\u0067\u0050\u0072\u0065\u0073\u0073\u0044\u0065\u006C\u0061\u0079':250,'\u0073\u0065\u006C\u0065\u0063\u0074\u004C\u006F\u006E\u0067\u0050\u0072\u0065\u0073\u0073\u0044\u0065\u006C\u0061\u0079':250,'\u0073\u0065\u006C\u0065\u0063\u0074':function(info,_0x_0x3a8){let _0xb75a=info['\u0065\u006E\u0064'];_0x_0x3a8=(962752^962754)+(615363^615365);if(_0xb75a-info['\u0073\u0074\u0061\u0072\u0074']<=1800000){_0xb75a=new Date(info['\u0073\u0074\u0061\u0072\u0074']['\u0067\u0065\u0074\u0054\u0069\u006D\u0065']()+3600000);}openModalForNew(info['\u0073\u0074\u0061\u0072\u0074'],_0xb75a);},'\u0064\u0061\u0074\u0065\u0043\u006C\u0069\u0063\u006B':function(info){if(isMobile){const _0x47dc=info['\u0064\u0061\u0074\u0065'];const _0x86b=new Date(_0x47dc['\u0067\u0065\u0074\u0054\u0069\u006D\u0065']()+3600000);openModalForNew(_0x47dc,_0x86b);}},"eventClick":function(info){openModalForEdit(info['\u0065\u0076\u0065\u006E\u0074']);},'\u0065\u0076\u0065\u006E\u0074\u0044\u0072\u006F\u0070':async function(info){await updateEventTimes(info['\u0065\u0076\u0065\u006E\u0074']);},"eventResize":async function(info){await updateEventTimes(info['\u0065\u0076\u0065\u006E\u0074']);}});calendar['\u0072\u0065\u006E\u0064\u0065\u0072']();if(cachedRecords){renderEvents(cachedRecords);}});function openModalForNew(start,end){document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("\u0065\u0064\u0069\u0074\u0052\u006F\u0077\u0049\u0064")['\u0076\u0061\u006C\u0075\u0065']='';document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("eltiTladom".split("").reverse().join(""))['\u0074\u0065\u0078\u0074\u0043\u006F\u006E\u0074\u0065\u006E\u0074']="\u005A\u0061\u0070\u006C\u0061\u006E\u0075\u006A\u0020\u006C\u0065\u006B\u0063\u006A\u0119";document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("eteleDntb".split("").reverse().join(""))['\u0073\u0074\u0079\u006C\u0065']['\u0064\u0069\u0073\u0070\u006C\u0061\u0079']="\u006E\u006F\u006E\u0065";populateStudentSelect();document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("\u0073\u0074\u0075\u0064\u0065\u006E\u0074\u0053\u0065\u006C\u0065\u0063\u0074")['\u0076\u0061\u006C\u0075\u0065']='';document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("\u0073\u0074\u0061\u0072\u0074\u0054\u0069\u006D\u0065")['\u0076\u0061\u006C\u0075\u0065']=toLocalISO(start);document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("emiTdne".split("").reverse().join(""))['\u0076\u0061\u006C\u0075\u0065']=toLocalISO(end);document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("setoNnossel".split("").reverse().join(""))['\u0076\u0061\u006C\u0075\u0065']='';document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("\u0069\u0073\u0043\u006F\u006D\u0070\u006C\u0065\u0074\u0065\u0064")['\u0063\u0068\u0065\u0063\u006B\u0065\u0064']=false;document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("diaPsi".split("").reverse().join(""))['\u0063\u0068\u0065\u0063\u006B\u0065\u0064']=false;document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("\u0070\u0061\u0079\u0054\u0079\u0070\u0065")['\u0076\u0061\u006C\u0075\u0065']="\u0047\u006F\u0074\u00F3\u0077\u006B\u0061";recalculateHours();document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("ladoMtneve".split("").reverse().join(""))['\u0063\u006C\u0061\u0073\u0073\u004C\u0069\u0073\u0074']['\u0061\u0064\u0064']("\u0061\u0063\u0074\u0069\u0076\u0065");}function openModalForEdit(event,_0x4ccd3d){var _0x77734f=(730826^730825)+(490484^490492);const _0x8e80fd=event['\u0065\u0078\u0074\u0065\u006E\u0064\u0065\u0064\u0050\u0072\u006F\u0070\u0073']['\u0072\u0061\u0077'];_0x77734f="aqdani".split("").reverse().join("");document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("\u0065\u0064\u0069\u0074\u0052\u006F\u0077\u0049\u0064")['\u0076\u0061\u006C\u0075\u0065']=_0x8e80fd['\u0069\u0064'];document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("\u006D\u006F\u0064\u0061\u006C\u0054\u0069\u0074\u006C\u0065")['\u0074\u0065\u0078\u0074\u0043\u006F\u006E\u0074\u0065\u006E\u0074']="\u0045\u0064\u0079\u0074\u0075\u006A\u0020\u006C\u0065\u006B\u0063\u006A\u0119";document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("eteleDntb".split("").reverse().join(""))['\u0073\u0074\u0079\u006C\u0065']['\u0064\u0069\u0073\u0070\u006C\u0061\u0079']="\u0062\u006C\u006F\u0063\u006B";var _0x1e88a=(362266^362267)+(679824^679825);_0x4ccd3d='';_0x1e88a='\u006F\u0062\u0061\u0070\u006B\u0071';const _0xgecb6g=_0x8e80fd['\u0049\u006D\u0069\u0065\u005F\u0069\u005F\u006E\u0061\u007A\u0077\u0069\u0073\u006B\u006F'];if(typeof _0xgecb6g==="tcejbo".split("").reverse().join("")&&_0xgecb6g!==null&&_0xgecb6g['\u0069\u0064']){_0x4ccd3d=_0xgecb6g['\u0069\u0064'];}else if(studentsMap[_0xgecb6g]){_0x4ccd3d=studentsMap[_0xgecb6g]['\u0069\u0064'];}else if(_0x8e80fd['\u0049\u006D\u0069\u0065\u005F\u0069\u005F\u006E\u0061\u007A\u0077\u0069\u0073\u006B\u006F\u005F\u0074\u0065\u0078\u0074']&&studentsMap[_0x8e80fd['\u0049\u006D\u0069\u0065\u005F\u0069\u005F\u006E\u0061\u007A\u0077\u0069\u0073\u006B\u006F\u005F\u0074\u0065\u0078\u0074']['\u0074\u0072\u0069\u006D']()]){_0x4ccd3d=studentsMap[_0x8e80fd['\u0049\u006D\u0069\u0065\u005F\u0069\u005F\u006E\u0061\u007A\u0077\u0069\u0073\u006B\u006F\u005F\u0074\u0065\u0078\u0074']['\u0074\u0072\u0069\u006D']()]['\u0069\u0064'];}populateStudentSelect(_0x4ccd3d);document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("\u0073\u0074\u0061\u0072\u0074\u0054\u0069\u006D\u0065")['\u0076\u0061\u006C\u0075\u0065']=toLocalISO(event['\u0073\u0074\u0061\u0072\u0074']);document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("emiTdne".split("").reverse().join(""))['\u0076\u0061\u006C\u0075\u0065']=toLocalISO(event['\u0065\u006E\u0064']);document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("setoNnossel".split("").reverse().join(""))['\u0076\u0061\u006C\u0075\u0065']=_0x8e80fd['\u004E\u006F\u0074\u0061\u0074\u006B\u0069']||'';document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("detelpmoCsi".split("").reverse().join(""))['\u0063\u0068\u0065\u0063\u006B\u0065\u0064']=Boolean(_0x8e80fd['\u005A\u0072\u0065\u0061\u006C\u0069\u007A\u006F\u0077\u0061\u006E\u006F']);document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("\u0069\u0073\u0050\u0061\u0069\u0064")['\u0063\u0068\u0065\u0063\u006B\u0065\u0064']=Boolean(_0x8e80fd['\u0043\u007A\u0079\u005F\u007A\u0061\u0070\u006C\u0061\u0063\u006F\u006E\u006F']||_0x8e80fd['\u005F\u0043\u007A\u0079\u005F\u007A\u0061\u0070\u006C\u0061\u0063\u006F\u006E\u006F']||_0x8e80fd['$Czy_zaplacono']);document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("epyTyap".split("").reverse().join(""))['\u0076\u0061\u006C\u0075\u0065']=_0x8e80fd['\u0054\u0079\u0070\u005F\u0070\u006C\u0061\u0074\u006E\u006F\u0073\u0063\u0069']||"akw\xF3toG".split("").reverse().join("");recalculateHours();document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("ladoMtneve".split("").reverse().join(""))['\u0063\u006C\u0061\u0073\u0073\u004C\u0069\u0073\u0074']['\u0061\u0064\u0064']("\u0061\u0063\u0074\u0069\u0076\u0065");}function closeModal(){document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("ladoMtneve".split("").reverse().join(""))['\u0063\u006C\u0061\u0073\u0073\u004C\u0069\u0073\u0074']['\u0072\u0065\u006D\u006F\u0076\u0065']("evitca".split("").reverse().join(""));}function onStudentChange(){recalculateAmount();}function recalculateHours(_0x78afb){var _0x0eg3eb=(468761^468767)+(221140^221136);const _0x46a39g=document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("emiTtrats".split("").reverse().join(""))['\u0076\u0061\u006C\u0075\u0065'];_0x0eg3eb="fdkhgi".split("").reverse().join("");const _0x4c356f=document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("\u0065\u006E\u0064\u0054\u0069\u006D\u0065")['\u0076\u0061\u006C\u0075\u0065'];_0x78afb='\u006A\u0064\u0063\u0062\u0065\u006A';if(_0x46a39g&&_0x4c356f){let _0x1aefc;const _0xcf1c7a=new Date(_0x46a39g);_0x1aefc=(714255^714255)+(827577^827583);const _0xb9e=new Date(_0x4c356f);if(!isNaN(_0xcf1c7a)&&!isNaN(_0xb9e)&&_0xb9e>_0xcf1c7a){var _0xc3461b=(465863^465856)+(776297^776302);const _0xc1e30c=(_0xb9e-_0xcf1c7a)/((841843^842651)*(551836^551840)*(483902^483842));_0xc3461b=422021^422021;document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("\u0068\u006F\u0075\u0072\u0073\u0043\u006F\u0075\u006E\u0074")['\u0076\u0061\u006C\u0075\u0065']=Math['\u0072\u006F\u0075\u006E\u0064'](_0xc1e30c*(591880^591874))/(916172^916166);}}recalculateAmount();}function recalculateAmount(){const _0xc047af=document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("tceleStneduts".split("").reverse().join(""))['\u0076\u0061\u006C\u0075\u0065'];var _0xd1bb=(864092^864085)+(660276^660278);const _0xg2_0x9db=Number(document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("\u0068\u006F\u0075\u0072\u0073\u0043\u006F\u0075\u006E\u0074")['\u0076\u0061\u006C\u0075\u0065'])||396476^396476;_0xd1bb=441486^441483;const _0xb9143a=_0xc047af&&studentsMap[_0xc047af]?studentsMap[_0xc047af]['\u0072\u0061\u0074\u0065']:449689^449789;document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("\u0074\u006F\u0074\u0061\u006C\u0041\u006D\u006F\u0075\u006E\u0074")['\u0076\u0061\u006C\u0075\u0065']=Math['\u0072\u006F\u0075\u006E\u0064'](_0xg2_0x9db*_0xb9143a);}async function saveLesson(_0x9e1c6f){const _0x944g=document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("dIwoRtide".split("").reverse().join(""))['\u0076\u0061\u006C\u0075\u0065'];var _0x4f5a5c=(523904^523910)+(413944^413951);const _0xee2=Number(document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("tceleStneduts".split("").reverse().join(""))['\u0076\u0061\u006C\u0075\u0065']);_0x4f5a5c=(209493^209495)+(117221^117228);if(!_0xee2){alert("!ytsil z ainzcu zreibyW".split("").reverse().join(""));return;}const _0x3710ee=new Date(document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("emiTtrats".split("").reverse().join(""))['\u0076\u0061\u006C\u0075\u0065']);const _0xb2c6a=new Date(document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("\u0065\u006E\u0064\u0054\u0069\u006D\u0065")['\u0076\u0061\u006C\u0075\u0065']);_0x9e1c6f=204691^204699;const _0x18bf0f={"Imie_i_nazwisko":_0xee2,'\u0044\u0061\u0074\u0061\u005F\u0072\u006F\u007A\u0070\u006F\u0063\u007A\u0065\u0063\u0069\u0061':Math['\u0066\u006C\u006F\u006F\u0072'](_0x3710ee['\u0067\u0065\u0074\u0054\u0069\u006D\u0065']()/(541618^540762)),"Data_zakonczenia":Math['\u0066\u006C\u006F\u006F\u0072'](_0xb2c6a['\u0067\u0065\u0074\u0054\u0069\u006D\u0065']()/(218401^218825)),"Notatki":document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("setoNnossel".split("").reverse().join(""))['\u0076\u0061\u006C\u0075\u0065'],'\u005A\u0072\u0065\u0061\u006C\u0069\u007A\u006F\u0077\u0061\u006E\u006F':document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("\u0069\u0073\u0043\u006F\u006D\u0070\u006C\u0065\u0074\u0065\u0064")['\u0063\u0068\u0065\u0063\u006B\u0065\u0064'],'\u0043\u007A\u0079\u005F\u007A\u0061\u0070\u006C\u0061\u0063\u006F\u006E\u006F':document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("\u0069\u0073\u0050\u0061\u0069\u0064")['\u0063\u0068\u0065\u0063\u006B\u0065\u0064'],"Typ_platnosci":document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("epyTyap".split("").reverse().join(""))['\u0076\u0061\u006C\u0075\u0065']};try{if(_0x944g){await grist['\u0064\u006F\u0063\u0041\u0070\u0069']['\u0061\u0070\u0070\u006C\u0079\u0055\u0073\u0065\u0072\u0041\u0063\u0074\u0069\u006F\u006E\u0073']([["\u0055\u0070\u0064\u0061\u0074\u0065\u0052\u0065\u0063\u006F\u0072\u0064","\u004C\u0065\u006B\u0063\u006A\u0065",Number(_0x944g),_0x18bf0f]]);}else{await grist['\u0064\u006F\u0063\u0041\u0070\u0069']['\u0061\u0070\u0070\u006C\u0079\u0055\u0073\u0065\u0072\u0041\u0063\u0074\u0069\u006F\u006E\u0073']([["\u0041\u0064\u0064\u0052\u0065\u0063\u006F\u0072\u0064","\u004C\u0065\u006B\u0063\u006A\u0065",null,_0x18bf0f]]);}closeModal();}catch(e){alert("\u0042\u0142\u0105\u0064\u0020\u007A\u0061\u0070\u0069\u0073\u0075\u003A\u0020"+e['\u006D\u0065\u0073\u0073\u0061\u0067\u0065']);}}async function deleteLesson(){var _0xcad6aa=(298482^298485)+(104981^104976);const _0x298fca=document['\u0067\u0065\u0074\u0045\u006C\u0065\u006D\u0065\u006E\u0074\u0042\u0079\u0049\u0064']("\u0065\u0064\u0069\u0074\u0052\u006F\u0077\u0049\u0064")['\u0076\u0061\u006C\u0075\u0065'];_0xcad6aa="plpojn".split("").reverse().join("");if(!_0x298fca)return;if(confirm("\u0043\u007A\u0079\u0020\u006E\u0061\u0020\u0070\u0065\u0077\u006E\u006F\u0020\u0063\u0068\u0063\u0065\u0073\u007A\u0020\u0075\u0073\u0075\u006E\u0105\u0107\u0020\u0074\u0119\u0020\u006C\u0065\u006B\u0063\u006A\u0119\u003F")){try{await grist['\u0064\u006F\u0063\u0041\u0070\u0069']['\u0061\u0070\u0070\u006C\u0079\u0055\u0073\u0065\u0072\u0041\u0063\u0074\u0069\u006F\u006E\u0073']([["droceRevomeR".split("").reverse().join(""),"\u004C\u0065\u006B\u0063\u006A\u0065",Number(_0x298fca)]]);closeModal();}catch(e){alert("\u0042\u0142\u0105\u0064\u0020\u0075\u0073\u0075\u0077\u0061\u006E\u0069\u0061\u003A\u0020"+e['\u006D\u0065\u0073\u0073\u0061\u0067\u0065']);}}}async function updateEventTimes(event){await grist['\u0064\u006F\u0063\u0041\u0070\u0069']['\u0061\u0070\u0070\u006C\u0079\u0055\u0073\u0065\u0072\u0041\u0063\u0074\u0069\u006F\u006E\u0073']([["\u0055\u0070\u0064\u0061\u0074\u0065\u0052\u0065\u0063\u006F\u0072\u0064","\u004C\u0065\u006B\u0063\u006A\u0065",Number(event['\u0069\u0064']),{"Data_rozpoczecia":Math['\u0066\u006C\u006F\u006F\u0072'](event['\u0073\u0074\u0061\u0072\u0074']['\u0067\u0065\u0074\u0054\u0069\u006D\u0065']()/(217772^217412)),'\u0044\u0061\u0074\u0061\u005F\u007A\u0061\u006B\u006F\u006E\u0063\u007A\u0065\u006E\u0069\u0061':Math['\u0066\u006C\u006F\u006F\u0072'](event['\u0065\u006E\u0064']['\u0067\u0065\u0074\u0054\u0069\u006D\u0065']()/(400215^399551))}]]);}
+  let calendar = null;
+  let cachedRecords = [];
+  let allStudents = [];
+  let studentsMap = {};
+  let isBusy = false;
+
+  // --- Pomocnicze funkcje daty ---
+
+  function toLocalISO(date) {
+    if (!date || isNaN(date.getTime())) return '';
+    const pad = n => String(n).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+
+  function formatShortDate(date) {
+    const pad = n => String(n).padStart(2, '0');
+    return `${pad(date.getDate())}.${pad(date.getMonth() + 1)}.${date.getFullYear()}`;
+  }
+
+  function parseDateValue(val) {
+    if (!val) return null;
+    if (typeof val === 'number') {
+      return new Date(val > 10000000000 ? val : val * 1000);
+    }
+    const d = new Date(val);
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  function addDaysPreservingTime(baseDate, days) {
+    const d = new Date(baseDate.getTime());
+    d.setDate(d.getDate() + days);
+    return d;
+  }
+
+  function generateSeriesId() {
+    return 'ser_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+  }
+
+  function getRowSeriesId(row) {
+    return (row && row.Seria_ID) ? String(row.Seria_ID).trim() : '';
+  }
+
+  function getSeriesRecords(seriesId) {
+    if (!seriesId) return [];
+    return cachedRecords.filter(r => getRowSeriesId(r) === seriesId);
+  }
+
+  function isRowPaid(row) {
+    return Boolean(row.Czy_zaplacono || row._Czy_zaplacono || row.$Czy_zaplacono);
+  }
+
+  // --- Pobieranie danych ---
+
+  async function loadStudents() {
+    try {
+      const table = await grist.docApi.fetchTable('Uczniowie');
+      allStudents = [];
+      studentsMap = {};
+      const count = table.id.length;
+
+      for (let i = 0; i < count; i++) {
+        const name = String(table.Imie_i_nazwisko[i] || '').trim();
+        const rate = Number(
+          table.Stawka_h_ ? table.Stawka_h_[i] : (table.Stawka ? table.Stawka[i] : 0)
+        ) || 0;
+
+        const student = {
+          id: table.id[i],
+          name: name,
+          rate: rate,
+          active: Boolean(table.Aktywny[i])
+        };
+
+        studentsMap[student.id] = student;
+        if (name) studentsMap[name] = student;
+        allStudents.push(student);
+      }
+
+      populateStudentSelect();
+    } catch (e) {
+      console.error('Błąd pobierania uczniów:', e);
+    }
+  }
+
+  function populateStudentSelect(selectedStudentId = null) {
+    const select = document.getElementById('studentSelect');
+    select.innerHTML = '<option value="">-- Wybierz ucznia --</option>';
+
+    allStudents.forEach(st => {
+      if (st.active || (selectedStudentId && Number(selectedStudentId) === Number(st.id))) {
+        const opt = document.createElement('option');
+        opt.value = st.id;
+        opt.textContent = `${st.name} (${st.rate} zł/h)${!st.active ? ' [Nieaktywny]' : ''}`;
+        select.appendChild(opt);
+      }
+    });
+
+    if (selectedStudentId) {
+      select.value = String(selectedStudentId);
+    }
+  }
+
+  // --- Renderowanie kalendarza ---
+
+  function renderEvents(records) {
+    if (!calendar || !records) return;
+    const events = [];
+
+    // Policz ile lekcji ma każda seria
+    const seriesCounts = {};
+    records.forEach(row => {
+      const sid = getRowSeriesId(row);
+      if (sid) seriesCounts[sid] = (seriesCounts[sid] || 0) + 1;
+    });
+
+    records.forEach(row => {
+      const rawStart = row.Data_rozpoczecia || row['Data rozpoczęcia'];
+      const rawEnd = row.Data_zakonczenia || row['Data zakończenia'];
+      const start = parseDateValue(rawStart);
+      if (!start) return;
+
+      const end = parseDateValue(rawEnd) || new Date(start.getTime() + 3600000);
+      const completed = Boolean(row.Zrealizowano);
+      const paid = isRowPaid(row);
+      const studentName = row.Imie_i_nazwisko_text || row.Imie_i_nazwisko || 'Lekcja';
+      const sid = getRowSeriesId(row);
+      const isRecurring = sid && seriesCounts[sid] > 1;
+
+      let color = '#5f6368'; // Zaplanowana
+      if (completed && paid) color = '#1e8e3e';       // Zrealizowana i opłacona
+      else if (completed && !paid) color = '#d93025'; // Zrealizowana, nieopłacona
+
+      const prefix = isRecurring ? '↻ ' : '';
+      const notes = row.Notatki ? ' - ' + row.Notatki : '';
+
+      events.push({
+        id: String(row.id),
+        title: `${prefix}${studentName}${notes}`,
+        start: start,
+        end: end,
+        backgroundColor: color,
+        borderColor: color,
+        extendedProps: { raw: row }
+      });
+    });
+
+    calendar.removeAllEvents();
+    calendar.addEventSource(events);
+  }
+
+  grist.onRecords(records => {
+    cachedRecords = records || [];
+    if (calendar) renderEvents(cachedRecords);
+  });
+
+  document.addEventListener('DOMContentLoaded', async () => {
+    grist.ready({ requiredAccess: 'full' });
+    await loadStudents();
+
+    const isMobile = window.innerWidth < 768;
+    const calendarEl = document.getElementById('calendar');
+
+    calendar = new FullCalendar.Calendar(calendarEl, {
+      locale: 'pl',
+      initialView: isMobile ? 'timeGridDay' : 'timeGridWeek',
+      height: '100%',
+      expandRows: true,
+      headerToolbar: {
+        left: 'prev,next today',
+        center: 'title',
+        right: isMobile ? 'timeGridDay,timeGridWeek' : 'timeGridWeek,timeGridDay,listWeek'
+      },
+      slotMinTime: '07:00:00',
+      slotMaxTime: '22:00:00',
+      allDaySlot: false,
+      selectable: true,
+      selectMirror: true,
+      editable: true,
+      defaultTimedEventDuration: '01:00:00',
+      snapDuration: '00:30:00',
+      longPressDelay: 250,
+      selectLongPressDelay: 250,
+      select: function(info) {
+        let end = info.end;
+        if (end - info.start <= 1800000) {
+          end = new Date(info.start.getTime() + 3600000);
+        }
+        openModalForNew(info.start, end);
+      },
+      dateClick: function(info) {
+        if (isMobile) {
+          const end = new Date(info.date.getTime() + 3600000);
+          openModalForNew(info.date, end);
+        }
+      },
+      eventClick: function(info) {
+        openModalForEdit(info.event);
+      },
+      eventDrop: async function(info) {
+        await updateEventTimes(info);
+      },
+      eventResize: async function(info) {
+        await updateEventTimes(info);
+      }
+    });
+
+    calendar.render();
+    if (cachedRecords.length > 0) renderEvents(cachedRecords);
+  });
+
+  // --- Obsługa modali ---
+
+  function openModalForNew(start, end) {
+    document.getElementById('editRowId').value = '';
+    document.getElementById('editSeriesId').value = '';
+    document.getElementById('modalTitle').textContent = 'Zaplanuj lekcję';
+    document.getElementById('btnDelete').style.display = 'none';
+    document.getElementById('seriesBadge').style.display = 'none';
+    document.getElementById('repeatSection').style.display = 'flex';
+    document.getElementById('repeatCount').value = '1';
+    document.getElementById('repeatInterval').value = '7';
+
+    populateStudentSelect();
+    document.getElementById('studentSelect').value = '';
+    document.getElementById('startTime').value = toLocalISO(start);
+    document.getElementById('endTime').value = toLocalISO(end);
+    document.getElementById('lessonNotes').value = '';
+    document.getElementById('isCompleted').checked = false;
+    document.getElementById('isPaid').checked = false;
+    document.getElementById('payType').value = 'Gotówka';
+
+    recalculateHours();
+    updateRepeatPreview();
+    document.getElementById('eventModal').classList.add('active');
+  }
+
+  function openModalForEdit(event) {
+    const raw = event.extendedProps.raw;
+    const seriesId = getRowSeriesId(raw);
+    const seriesCount = getSeriesRecords(seriesId).length;
+
+    document.getElementById('editRowId').value = raw.id;
+    document.getElementById('editSeriesId').value = seriesId;
+    document.getElementById('modalTitle').textContent = 'Edytuj lekcję';
+    document.getElementById('btnDelete').style.display = 'block';
+    document.getElementById('repeatSection').style.display = 'none';
+
+    const badge = document.getElementById('seriesBadge');
+    if (seriesId && seriesCount > 1) {
+      badge.textContent = `↻ Lekcja należy do serii (${seriesCount} szt. w kalendarzu)`;
+      badge.style.display = 'block';
+    } else {
+      badge.style.display = 'none';
+    }
+
+    let studentId = '';
+    const refVal = raw.Imie_i_nazwisko;
+    if (typeof refVal === 'object' && refVal !== null && refVal.id) {
+      studentId = refVal.id;
+    } else if (studentsMap[refVal]) {
+      studentId = studentsMap[refVal].id;
+    } else if (raw.Imie_i_nazwisko_text && studentsMap[String(raw.Imie_i_nazwisko_text).trim()]) {
+      studentId = studentsMap[String(raw.Imie_i_nazwisko_text).trim()].id;
+    }
+
+    populateStudentSelect(studentId);
+    document.getElementById('startTime').value = toLocalISO(event.start);
+    document.getElementById('endTime').value = toLocalISO(event.end);
+    document.getElementById('lessonNotes').value = raw.Notatki || '';
+    document.getElementById('isCompleted').checked = Boolean(raw.Zrealizowano);
+    document.getElementById('isPaid').checked = isRowPaid(raw);
+    document.getElementById('payType').value = raw.Typ_platnosci || 'Gotówka';
+
+    recalculateHours();
+    document.getElementById('eventModal').classList.add('active');
+  }
+
+  function closeModal() {
+    document.getElementById('eventModal').classList.remove('active');
+  }
+
+  function closeDeleteSeriesModal() {
+    document.getElementById('deleteSeriesModal').classList.remove('active');
+  }
+
+  // --- Obliczenia formularza ---
+
+  function recalculateHours() {
+    const startVal = document.getElementById('startTime').value;
+    const endVal = document.getElementById('endTime').value;
+
+    if (startVal && endVal) {
+      const start = new Date(startVal);
+      const end = new Date(endVal);
+      if (!isNaN(start) && !isNaN(end) && end > start) {
+        const hours = (end - start) / 3600000;
+        document.getElementById('hoursCount').value = Math.round(hours * 100) / 100;
+      } else {
+        document.getElementById('hoursCount').value = '';
+      }
+    }
+    recalculateAmount();
+    updateRepeatPreview();
+  }
+
+  function recalculateAmount() {
+    const studentId = document.getElementById('studentSelect').value;
+    const hours = Number(document.getElementById('hoursCount').value) || 0;
+    const rate = (studentId && studentsMap[studentId]) ? studentsMap[studentId].rate : 0;
+    document.getElementById('totalAmount').value = Math.round(hours * rate);
+  }
+
+  function updateRepeatPreview() {
+    const preview = document.getElementById('repeatPreview');
+    const count = parseInt(document.getElementById('repeatCount').value, 10) || 1;
+    const interval = parseInt(document.getElementById('repeatInterval').value, 10) || 7;
+    const startVal = document.getElementById('startTime').value;
+
+    if (count <= 1 || !startVal) {
+      preview.textContent = 'Pojedyncza lekcja (bez powtarzania).';
+      return;
+    }
+
+    const clamped = Math.min(count, 52);
+    const start = new Date(startVal);
+    if (isNaN(start)) {
+      preview.textContent = '';
+      return;
+    }
+
+    const lastDate = addDaysPreservingTime(start, (clamped - 1) * interval);
+    preview.textContent = `Dodasz ${clamped} lekcji (ostatnia: ${formatShortDate(lastDate)}).`;
+  }
+
+  // --- Zapis i edycja ---
+
+  async function saveLesson() {
+    if (isBusy) return;
+
+    const editRowId = document.getElementById('editRowId').value;
+    const studentId = Number(document.getElementById('studentSelect').value);
+    if (!studentId) {
+      alert('Wybierz ucznia z listy!');
+      return;
+    }
+
+    const start = new Date(document.getElementById('startTime').value);
+    const end = new Date(document.getElementById('endTime').value);
+    if (isNaN(start) || isNaN(end) || end <= start) {
+      alert('Data zakończenia musi być późniejsza niż data rozpoczęcia!');
+      return;
+    }
+
+    const notes = document.getElementById('lessonNotes').value;
+    const isCompleted = document.getElementById('isCompleted').checked;
+    const isPaid = document.getElementById('isPaid').checked;
+    const payType = document.getElementById('payType').value;
+
+    const btnSave = document.getElementById('btnSave');
+    isBusy = true;
+    btnSave.disabled = true;
+
+    try {
+      if (editRowId) {
+        await grist.docApi.applyUserActions([[
+          'UpdateRecord', 'Lekcje', Number(editRowId), {
+            Imie_i_nazwisko: studentId,
+            Data_rozpoczecia: Math.floor(start.getTime() / 1000),
+            Data_zakonczenia: Math.floor(end.getTime() / 1000),
+            Notatki: notes,
+            Zrealizowano: isCompleted,
+            Czy_zaplacono: isPaid,
+            Typ_platnosci: payType
+          }
+        ]]);
+      } else {
+        let repeatCount = parseInt(document.getElementById('repeatCount').value, 10) || 1;
+        if (repeatCount < 1) repeatCount = 1;
+        if (repeatCount > 52) repeatCount = 52;
+        const intervalDays = parseInt(document.getElementById('repeatInterval').value, 10) || 7;
+        const seriesId = repeatCount > 1 ? generateSeriesId() : null;
+
+        const actions = [];
+        for (let i = 0; i < repeatCount; i++) {
+          const curStart = addDaysPreservingTime(start, i * intervalDays);
+          const curEnd = addDaysPreservingTime(end, i * intervalDays);
+
+          const fields = {
+            Imie_i_nazwisko: studentId,
+            Data_rozpoczecia: Math.floor(curStart.getTime() / 1000),
+            Data_zakonczenia: Math.floor(curEnd.getTime() / 1000),
+            Notatki: notes,
+            Zrealizowano: i === 0 ? isCompleted : false,
+            Czy_zaplacono: i === 0 ? isPaid : false,
+            Typ_platnosci: payType
+          };
+
+          if (seriesId) {
+            fields.Seria_ID = seriesId;
+          }
+
+          actions.push(['AddRecord', 'Lekcje', null, fields]);
+        }
+
+        await grist.docApi.applyUserActions(actions);
+      }
+
+      closeModal();
+    } catch (e) {
+      const msg = e && e.message ? e.message : String(e);
+      if (msg.includes('Seria_ID')) {
+        alert('Brak kolumny "Seria_ID" w tabeli Lekcje.\nDodaj kolumnę tekstową (Text) o nazwie Seria_ID i spróbuj ponownie.');
+      } else {
+        alert('Błąd zapisu: ' + msg);
+      }
+    } finally {
+      isBusy = false;
+      btnSave.disabled = false;
+    }
+  }
+
+  // --- Usuwanie (pojedyncze i seryjne) ---
+
+  function getSeriesDeleteIds(scope) {
+    const rowId = Number(document.getElementById('editRowId').value);
+    const seriesId = document.getElementById('editSeriesId').value;
+    if (scope === 'single' || !seriesId) return [rowId];
+
+    const seriesRows = getSeriesRecords(seriesId);
+    if (scope === 'all') {
+      return seriesRows.map(r => r.id);
+    }
+
+    if (scope === 'future') {
+      const currentRow = cachedRecords.find(r => r.id === rowId);
+      const currentStart = currentRow ? parseDateValue(currentRow.Data_rozpoczecia) : null;
+      if (!currentStart) return [rowId];
+
+      const currentTs = currentStart.getTime();
+      return seriesRows
+        .filter(r => {
+          const d = parseDateValue(r.Data_rozpoczecia);
+          return d && d.getTime() >= currentTs;
+        })
+        .map(r => r.id);
+    }
+
+    return [rowId];
+  }
+
+  async function onDeleteClick() {
+    const rowId = document.getElementById('editRowId').value;
+    if (!rowId || isBusy) return;
+
+    const seriesId = document.getElementById('editSeriesId').value;
+    const seriesRows = getSeriesRecords(seriesId);
+
+    if (seriesId && seriesRows.length > 1) {
+      const futureIds = getSeriesDeleteIds('future');
+      const allIds = getSeriesDeleteIds('all');
+
+      document.getElementById('btnDelFuture').textContent = `Usuń tę i przyszłe (${futureIds.length} szt.)`;
+      document.getElementById('btnDelAll').textContent = `Usuń całą serię (${allIds.length} szt.)`;
+
+      const settledCount = seriesRows.filter(r => Boolean(r.Zrealizowano) || isRowPaid(r)).length;
+      const warn = document.getElementById('deleteSeriesWarning');
+      if (settledCount > 0) {
+        warn.textContent = `Uwaga: w tej serii znajduje się ${settledCount} lekcji oznaczonych jako zrealizowane lub opłacone.`;
+        warn.style.display = 'block';
+      } else {
+        warn.style.display = 'none';
+      }
+
+      document.getElementById('deleteSeriesModal').classList.add('active');
+      return;
+    }
+
+    if (confirm('Czy na pewno chcesz usunąć tę lekcję?')) {
+      await removeRecordIds([Number(rowId)]);
+    }
+  }
+
+  async function executeSeriesDelete(scope) {
+    if (isBusy) return;
+    const ids = getSeriesDeleteIds(scope);
+    if (ids.length === 0) return;
+
+    if (ids.length > 1 && !confirm(`Potwierdź usunięcie ${ids.length} lekcji.`)) {
+      return;
+    }
+
+    await removeRecordIds(ids);
+    closeDeleteSeriesModal();
+  }
+
+  async function removeRecordIds(ids) {
+    isBusy = true;
+    try {
+      await grist.docApi.applyUserActions([['BulkRemoveRecord', 'Lekcje', ids]]);
+      closeModal();
+    } catch (e) {
+      alert('Błąd usuwania: ' + (e && e.message ? e.message : String(e)));
+    } finally {
+      isBusy = false;
+    }
+  }
+
+  // --- Przeciąganie i zmiana długości ---
+
+  async function updateEventTimes(info) {
+    try {
+      await grist.docApi.applyUserActions([[
+        'UpdateRecord', 'Lekcje', Number(info.event.id), {
+          Data_rozpoczecia: Math.floor(info.event.start.getTime() / 1000),
+          Data_zakonczenia: Math.floor(info.event.end.getTime() / 1000)
+        }
+      ]]);
+    } catch (e) {
+      info.revert();
+      alert('Nie udało się zmienić terminu: ' + (e && e.message ? e.message : String(e)));
+    }
+  }
 </script>
 </body>
 </html>
