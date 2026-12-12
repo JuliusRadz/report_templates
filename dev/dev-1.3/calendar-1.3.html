@@ -316,11 +316,11 @@
       <div class="form-row">
         <div class="form-group">
           <label>Od</label>
-          <input type="datetime-local" id="startTime" class="form-control" onchange="recalculateHours()">
+          <input type="datetime-local" id="startTime" class="form-control" onchange="recalculateHours(true)">
         </div>
         <div class="form-group">
           <label>Do</label>
-          <input type="datetime-local" id="endTime" class="form-control" onchange="recalculateHours()">
+          <input type="datetime-local" id="endTime" class="form-control" onchange="recalculateHours(true)">
         </div>
       </div>
 
@@ -348,16 +348,14 @@
           <input type="number" step="0.25" id="hoursCount" class="form-control" readonly style="opacity: 0.65;">
         </div>
         <div class="form-group">
-          <label>Kwota (auto)</label>
-          <input type="number" id="totalAmount" class="form-control" readonly style="opacity: 0.65;">
+          <label>Kwota (zł)</label>
+          <input type="number" step="0.01" min="0" id="totalAmount" class="form-control">
         </div>
       </div>
 
       <div class="form-group">
         <label>Płatność</label>
         <select id="payType" class="form-control">
-          <option value="Gotówka">Gotówka</option>
-          <option value="Przelew">Przelew</option>
           <option value="">Nieokreślono</option>
         </select>
       </div>
@@ -412,9 +410,11 @@
   let seriesByRowId = {};
   let allStudents = [];
   let studentsMap = {};
+  let allPaymentMethods = [];
+  let paymentMethodsMap = {};
   let isBusy = false;
 
-  // --- Pomocnicze funkcje daty ---
+  // --- Pomocnicze funkcje ---
 
   function toLocalISO(date) {
     if (!date || isNaN(date.getTime())) return '';
@@ -446,13 +446,21 @@
     return 'ser_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
   }
 
-  function isRowPaid(row) {
-    return Boolean(row.Czy_zaplacono || row._Czy_zaplacono || row.$Czy_zaplacono);
+  function resolveRefId(refVal, map, fallbackText = null) {
+    if (refVal !== null && refVal !== undefined && refVal !== '' && refVal !== 0) {
+      if (typeof refVal === 'object' && refVal.id) return refVal.id;
+      if (typeof refVal === 'number' && map[refVal]) return map[refVal].id;
+      if (typeof refVal === 'string' && map[refVal.trim()]) return map[refVal.trim()].id;
+    }
+    if (fallbackText && map[String(fallbackText).trim()]) {
+      return map[String(fallbackText).trim()].id;
+    }
+    return '';
   }
 
   function getRowSeriesId(row) {
     if (!row) return '';
-    if (row.Seria_ID) return String(row.Seria_ID).trim();
+    if (row.SeriesId) return String(row.SeriesId).trim();
     return seriesByRowId[row.id] || '';
   }
 
@@ -464,13 +472,13 @@
     return cachedRecords
       .filter(r => getRowSeriesId(r) === seriesId)
       .map(r => {
-        const d = parseDateValue(r.Data_rozpoczecia || r['Data rozpoczęcia']);
+        const d = parseDateValue(r.LessonStartDateTime);
         return {
           id: r.id,
           seriesId: seriesId,
           startTs: d ? d.getTime() : null,
-          completed: Boolean(r.Zrealizowano),
-          paid: isRowPaid(r)
+          completed: Boolean(r.IsCompleted),
+          paid: Boolean(r.IsPaid)
         };
       });
   }
@@ -479,12 +487,12 @@
 
   async function loadLessonsSeriesData() {
     try {
-      const table = await grist.docApi.fetchTable('Lekcje');
+      const table = await grist.docApi.fetchTable('Lessons');
       const ids = table.id || [];
-      const seriesCol = table.Seria_ID || [];
-      const startCol = table.Data_rozpoczecia || [];
-      const completedCol = table.Zrealizowano || [];
-      const paidCol = table.Czy_zaplacono || table._Czy_zaplacono || table.$Czy_zaplacono || [];
+      const seriesCol = table.SeriesId || [];
+      const startCol = table.LessonStartDateTime || [];
+      const completedCol = table.IsCompleted || [];
+      const paidCol = table.IsPaid || [];
 
       allLessonsLite = [];
       seriesByRowId = {};
@@ -511,22 +519,20 @@
 
   async function loadStudents() {
     try {
-      const table = await grist.docApi.fetchTable('Uczniowie');
+      const table = await grist.docApi.fetchTable('Students');
       allStudents = [];
       studentsMap = {};
-      const count = table.id.length;
+      const count = (table.id || []).length;
 
       for (let i = 0; i < count; i++) {
-        const name = String(table.Imie_i_nazwisko[i] || '').trim();
-        const rate = Number(
-          table.Stawka_h_ ? table.Stawka_h_[i] : (table.Stawka ? table.Stawka[i] : 0)
-        ) || 0;
+        const name = String(table.FullName[i] || '').trim();
+        const rate = Number(table.BaseRate ? table.BaseRate[i] : 0) || 0;
 
         const student = {
           id: table.id[i],
           name: name,
           rate: rate,
-          active: Boolean(table.Aktywny[i])
+          active: Boolean(table.IsActive[i])
         };
 
         studentsMap[student.id] = student;
@@ -537,6 +543,32 @@
       populateStudentSelect();
     } catch (e) {
       console.error('Błąd pobierania uczniów:', e);
+    }
+  }
+
+  async function loadPaymentMethods() {
+    try {
+      const table = await grist.docApi.fetchTable('PaymentMethods');
+      allPaymentMethods = [];
+      paymentMethodsMap = {};
+      const count = (table.id || []).length;
+
+      for (let i = 0; i < count; i++) {
+        const name = String(table.PaymentName[i] || '').trim();
+        const method = {
+          id: table.id[i],
+          name: name,
+          active: Boolean(table.IsActive[i])
+        };
+
+        paymentMethodsMap[method.id] = method;
+        if (name) paymentMethodsMap[name] = method;
+        allPaymentMethods.push(method);
+      }
+
+      populatePaymentSelect();
+    } catch (e) {
+      console.error('Błąd pobierania metod płatności:', e);
     }
   }
 
@@ -553,8 +585,30 @@
       }
     });
 
-    if (selectedStudentId) {
-      select.value = String(selectedStudentId);
+    select.value = selectedStudentId ? String(selectedStudentId) : '';
+  }
+
+  function populatePaymentSelect(selectedPaymentId = null, selectFirstActive = false) {
+    const select = document.getElementById('payType');
+    select.innerHTML = '<option value="">Nieokreślono</option>';
+
+    let firstActiveId = '';
+    allPaymentMethods.forEach(pm => {
+      if (pm.active || (selectedPaymentId && Number(selectedPaymentId) === Number(pm.id))) {
+        if (pm.active && !firstActiveId) firstActiveId = String(pm.id);
+        const opt = document.createElement('option');
+        opt.value = pm.id;
+        opt.textContent = `${pm.name}${!pm.active ? ' [Nieaktywna]' : ''}`;
+        select.appendChild(opt);
+      }
+    });
+
+    if (selectedPaymentId) {
+      select.value = String(selectedPaymentId);
+    } else if (selectFirstActive && firstActiveId) {
+      select.value = firstActiveId;
+    } else {
+      select.value = '';
     }
   }
 
@@ -572,15 +626,15 @@
     });
 
     records.forEach(row => {
-      const rawStart = row.Data_rozpoczecia || row['Data rozpoczęcia'];
-      const rawEnd = row.Data_zakonczenia || row['Data zakończenia'];
-      const start = parseDateValue(rawStart);
+      const start = parseDateValue(row.LessonStartDateTime);
       if (!start) return;
 
-      const end = parseDateValue(rawEnd) || new Date(start.getTime() + 3600000);
-      const completed = Boolean(row.Zrealizowano);
-      const paid = isRowPaid(row);
-      const studentName = row.Imie_i_nazwisko_text || row.Imie_i_nazwisko || 'Lekcja';
+      const end = parseDateValue(row.LessonEndDateTime) || new Date(start.getTime() + 3600000);
+      const completed = Boolean(row.IsCompleted);
+      const paid = Boolean(row.IsPaid);
+
+      const resolvedStudentId = resolveRefId(row.StudentId, studentsMap, row.FullNameText);
+      const studentName = row.FullNameText || (resolvedStudentId ? studentsMap[resolvedStudentId].name : '') || 'Lekcja';
       const sid = getRowSeriesId(row);
       const isRecurring = Boolean(sid && seriesCounts[sid] > 1);
 
@@ -589,7 +643,7 @@
       else if (completed && !paid) color = '#d93025';
 
       const prefix = isRecurring ? '↻ ' : '';
-      const notes = row.Notatki ? ' - ' + row.Notatki : '';
+      const notes = row.LessonNotes ? ' - ' + row.LessonNotes : '';
 
       events.push({
         id: String(row.id),
@@ -614,7 +668,7 @@
 
   document.addEventListener('DOMContentLoaded', async () => {
     grist.ready({ requiredAccess: 'full' });
-    await Promise.all([loadStudents(), loadLessonsSeriesData()]);
+    await Promise.all([loadStudents(), loadPaymentMethods(), loadLessonsSeriesData()]);
 
     const isMobile = window.innerWidth < 768;
     const calendarEl = document.getElementById('calendar');
@@ -656,10 +710,10 @@
         openModalForEdit(info.event);
       },
       eventDrop: async function(info) {
-        await updateEventTimes(info);
+        await updateEventTimes(info, false);
       },
       eventResize: async function(info) {
-        await updateEventTimes(info);
+        await updateEventTimes(info, true);
       }
     });
 
@@ -680,15 +734,14 @@
     document.getElementById('repeatInterval').value = '7';
 
     populateStudentSelect();
-    document.getElementById('studentSelect').value = '';
+    populatePaymentSelect(null, true);
     document.getElementById('startTime').value = toLocalISO(start);
     document.getElementById('endTime').value = toLocalISO(end);
     document.getElementById('lessonNotes').value = '';
     document.getElementById('isCompleted').checked = false;
     document.getElementById('isPaid').checked = false;
-    document.getElementById('payType').value = 'Gotówka';
 
-    recalculateHours();
+    recalculateHours(true);
     updateRepeatPreview();
     document.getElementById('eventModal').classList.add('active');
   }
@@ -712,25 +765,20 @@
       badge.style.display = 'none';
     }
 
-    let studentId = '';
-    const refVal = raw.Imie_i_nazwisko;
-    if (typeof refVal === 'object' && refVal !== null && refVal.id) {
-      studentId = refVal.id;
-    } else if (studentsMap[refVal]) {
-      studentId = studentsMap[refVal].id;
-    } else if (raw.Imie_i_nazwisko_text && studentsMap[String(raw.Imie_i_nazwisko_text).trim()]) {
-      studentId = studentsMap[String(raw.Imie_i_nazwisko_text).trim()].id;
-    }
+    const studentId = resolveRefId(raw.StudentId, studentsMap, raw.FullNameText);
+    const paymentTypeId = resolveRefId(raw.PaymentType, paymentMethodsMap);
 
     populateStudentSelect(studentId);
+    populatePaymentSelect(paymentTypeId, false);
     document.getElementById('startTime').value = toLocalISO(event.start);
     document.getElementById('endTime').value = toLocalISO(event.end);
-    document.getElementById('lessonNotes').value = raw.Notatki || '';
-    document.getElementById('isCompleted').checked = Boolean(raw.Zrealizowano);
-    document.getElementById('isPaid').checked = isRowPaid(raw);
-    document.getElementById('payType').value = raw.Typ_platnosci || 'Gotówka';
+    document.getElementById('lessonNotes').value = raw.LessonNotes || '';
+    document.getElementById('isCompleted').checked = Boolean(raw.IsCompleted);
+    document.getElementById('isPaid').checked = Boolean(raw.IsPaid);
 
-    recalculateHours();
+    recalculateHours(false);
+    document.getElementById('totalAmount').value = (raw.Amount !== null && raw.Amount !== undefined) ? raw.Amount : 0;
+
     document.getElementById('eventModal').classList.add('active');
   }
 
@@ -744,7 +792,7 @@
 
   // --- Obliczenia formularza ---
 
-  function recalculateHours() {
+  function recalculateHours(updateAmount = true) {
     const startVal = document.getElementById('startTime').value;
     const endVal = document.getElementById('endTime').value;
 
@@ -758,7 +806,7 @@
         document.getElementById('hoursCount').value = '';
       }
     }
-    recalculateAmount();
+    if (updateAmount) recalculateAmount();
     updateRepeatPreview();
   }
 
@@ -766,7 +814,7 @@
     const studentId = document.getElementById('studentSelect').value;
     const hours = Number(document.getElementById('hoursCount').value) || 0;
     const rate = (studentId && studentsMap[studentId]) ? studentsMap[studentId].rate : 0;
-    document.getElementById('totalAmount').value = Math.round(hours * rate);
+    document.getElementById('totalAmount').value = Math.round(hours * rate * 100) / 100;
   }
 
   function updateRepeatPreview() {
@@ -810,10 +858,18 @@
       return;
     }
 
+    const rawAmount = document.getElementById('totalAmount').value;
+    const amount = rawAmount === '' ? 0 : Number(rawAmount);
+    if (isNaN(amount) || amount < 0) {
+      alert('Podaj poprawną kwotę (liczba większa lub równa 0)!');
+      return;
+    }
+
+    const rawPayType = document.getElementById('payType').value;
+    const paymentType = rawPayType ? Number(rawPayType) : null;
     const notes = document.getElementById('lessonNotes').value;
     const isCompleted = document.getElementById('isCompleted').checked;
     const isPaid = document.getElementById('isPaid').checked;
-    const payType = document.getElementById('payType').value;
 
     const btnSave = document.getElementById('btnSave');
     isBusy = true;
@@ -822,14 +878,15 @@
     try {
       if (editRowId) {
         await grist.docApi.applyUserActions([[
-          'UpdateRecord', 'Lekcje', Number(editRowId), {
-            Imie_i_nazwisko: studentId,
-            Data_rozpoczecia: Math.floor(start.getTime() / 1000),
-            Data_zakonczenia: Math.floor(end.getTime() / 1000),
-            Notatki: notes,
-            Zrealizowano: isCompleted,
-            Czy_zaplacono: isPaid,
-            Typ_platnosci: payType
+          'UpdateRecord', 'Lessons', Number(editRowId), {
+            StudentId: studentId,
+            LessonStartDateTime: Math.floor(start.getTime() / 1000),
+            LessonEndDateTime: Math.floor(end.getTime() / 1000),
+            LessonNotes: notes,
+            Amount: amount,
+            IsCompleted: isCompleted,
+            IsPaid: isPaid,
+            PaymentType: paymentType
           }
         ]]);
       } else {
@@ -845,20 +902,21 @@
           const curEnd = addDaysPreservingTime(end, i * intervalDays);
 
           const fields = {
-            Imie_i_nazwisko: studentId,
-            Data_rozpoczecia: Math.floor(curStart.getTime() / 1000),
-            Data_zakonczenia: Math.floor(curEnd.getTime() / 1000),
-            Notatki: notes,
-            Zrealizowano: i === 0 ? isCompleted : false,
-            Czy_zaplacono: i === 0 ? isPaid : false,
-            Typ_platnosci: payType
+            StudentId: studentId,
+            LessonStartDateTime: Math.floor(curStart.getTime() / 1000),
+            LessonEndDateTime: Math.floor(curEnd.getTime() / 1000),
+            LessonNotes: notes,
+            Amount: amount,
+            IsCompleted: i === 0 ? isCompleted : false,
+            IsPaid: i === 0 ? isPaid : false,
+            PaymentType: paymentType
           };
 
           if (seriesId) {
-            fields.Seria_ID = seriesId;
+            fields.SeriesId = seriesId;
           }
 
-          actions.push(['AddRecord', 'Lekcje', null, fields]);
+          actions.push(['AddRecord', 'Lessons', null, fields]);
         }
 
         await grist.docApi.applyUserActions(actions);
@@ -867,8 +925,8 @@
       closeModal();
     } catch (e) {
       const msg = e && e.message ? e.message : String(e);
-      if (msg.includes('Seria_ID')) {
-        alert('Brak kolumny "Seria_ID" w tabeli Lekcje.\nDodaj kolumnę tekstową (Text) o nazwie Seria_ID i spróbuj ponownie.');
+      if (msg.includes('SeriesId')) {
+        alert('Brak kolumny "SeriesId" w tabeli Lessons.\nDodaj kolumnę tekstową (Text) o nazwie SeriesId i spróbuj ponownie.');
       } else {
         alert('Błąd zapisu: ' + msg);
       }
@@ -953,7 +1011,7 @@
   async function removeRecordIds(ids) {
     isBusy = true;
     try {
-      await grist.docApi.applyUserActions([['BulkRemoveRecord', 'Lekcje', ids]]);
+      await grist.docApi.applyUserActions([['BulkRemoveRecord', 'Lessons', ids]]);
       closeModal();
     } catch (e) {
       alert('Błąd usuwania: ' + (e && e.message ? e.message : String(e)));
@@ -964,13 +1022,24 @@
 
   // --- Przeciąganie i zmiana długości ---
 
-  async function updateEventTimes(info) {
+  async function updateEventTimes(info, isResize) {
+    const fields = {
+      LessonStartDateTime: Math.floor(info.event.start.getTime() / 1000),
+      LessonEndDateTime: Math.floor(info.event.end.getTime() / 1000)
+    };
+
+    if (isResize) {
+      const raw = info.event.extendedProps.raw;
+      const studentId = resolveRefId(raw.StudentId, studentsMap, raw.FullNameText);
+      if (studentId && studentsMap[studentId]) {
+        const hours = (info.event.end - info.event.start) / 3600000;
+        fields.Amount = Math.round(hours * studentsMap[studentId].rate * 100) / 100;
+      }
+    }
+
     try {
       await grist.docApi.applyUserActions([[
-        'UpdateRecord', 'Lekcje', Number(info.event.id), {
-          Data_rozpoczecia: Math.floor(info.event.start.getTime() / 1000),
-          Data_zakonczenia: Math.floor(info.event.end.getTime() / 1000)
-        }
+        'UpdateRecord', 'Lessons', Number(info.event.id), fields
       ]]);
     } catch (e) {
       info.revert();
