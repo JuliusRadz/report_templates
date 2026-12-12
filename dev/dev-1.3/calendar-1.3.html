@@ -100,7 +100,6 @@
       font-size: 12px;
     }
 
-    /* Modale */
     .modal-overlay {
       display: none;
       position: fixed;
@@ -409,6 +408,8 @@
 <script>
   let calendar = null;
   let cachedRecords = [];
+  let allLessonsLite = [];
+  let seriesByRowId = {};
   let allStudents = [];
   let studentsMap = {};
   let isBusy = false;
@@ -445,20 +446,68 @@
     return 'ser_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
   }
 
-  function getRowSeriesId(row) {
-    return (row && row.Seria_ID) ? String(row.Seria_ID).trim() : '';
-  }
-
-  function getSeriesRecords(seriesId) {
-    if (!seriesId) return [];
-    return cachedRecords.filter(r => getRowSeriesId(r) === seriesId);
-  }
-
   function isRowPaid(row) {
     return Boolean(row.Czy_zaplacono || row._Czy_zaplacono || row.$Czy_zaplacono);
   }
 
+  function getRowSeriesId(row) {
+    if (!row) return '';
+    if (row.Seria_ID) return String(row.Seria_ID).trim();
+    return seriesByRowId[row.id] || '';
+  }
+
+  function getSeriesRecords(seriesId) {
+    if (!seriesId) return [];
+    if (allLessonsLite.length > 0) {
+      return allLessonsLite.filter(r => r.seriesId === seriesId);
+    }
+    return cachedRecords
+      .filter(r => getRowSeriesId(r) === seriesId)
+      .map(r => {
+        const d = parseDateValue(r.Data_rozpoczecia || r['Data rozpoczęcia']);
+        return {
+          id: r.id,
+          seriesId: seriesId,
+          startTs: d ? d.getTime() : null,
+          completed: Boolean(r.Zrealizowano),
+          paid: isRowPaid(r)
+        };
+      });
+  }
+
   // --- Pobieranie danych ---
+
+  async function loadLessonsSeriesData() {
+    try {
+      const table = await grist.docApi.fetchTable('Lekcje');
+      const ids = table.id || [];
+      const seriesCol = table.Seria_ID || [];
+      const startCol = table.Data_rozpoczecia || [];
+      const completedCol = table.Zrealizowano || [];
+      const paidCol = table.Czy_zaplacono || table._Czy_zaplacono || table.$Czy_zaplacono || [];
+
+      allLessonsLite = [];
+      seriesByRowId = {};
+
+      for (let i = 0; i < ids.length; i++) {
+        const id = ids[i];
+        const sid = seriesCol[i] ? String(seriesCol[i]).trim() : '';
+        const d = parseDateValue(startCol[i]);
+
+        if (sid) seriesByRowId[id] = sid;
+
+        allLessonsLite.push({
+          id: id,
+          seriesId: sid,
+          startTs: d ? d.getTime() : null,
+          completed: Boolean(completedCol[i]),
+          paid: Boolean(paidCol[i])
+        });
+      }
+    } catch (e) {
+      console.error('Błąd pobierania indeksów serii:', e);
+    }
+  }
 
   async function loadStudents() {
     try {
@@ -515,10 +564,10 @@
     if (!calendar || !records) return;
     const events = [];
 
-    // Policz ile lekcji ma każda seria
     const seriesCounts = {};
-    records.forEach(row => {
-      const sid = getRowSeriesId(row);
+    const sourceForCounts = allLessonsLite.length > 0 ? allLessonsLite : records;
+    sourceForCounts.forEach(row => {
+      const sid = row.seriesId !== undefined ? row.seriesId : getRowSeriesId(row);
       if (sid) seriesCounts[sid] = (seriesCounts[sid] || 0) + 1;
     });
 
@@ -533,11 +582,11 @@
       const paid = isRowPaid(row);
       const studentName = row.Imie_i_nazwisko_text || row.Imie_i_nazwisko || 'Lekcja';
       const sid = getRowSeriesId(row);
-      const isRecurring = sid && seriesCounts[sid] > 1;
+      const isRecurring = Boolean(sid && seriesCounts[sid] > 1);
 
-      let color = '#5f6368'; // Zaplanowana
-      if (completed && paid) color = '#1e8e3e';       // Zrealizowana i opłacona
-      else if (completed && !paid) color = '#d93025'; // Zrealizowana, nieopłacona
+      let color = '#5f6368';
+      if (completed && paid) color = '#1e8e3e';
+      else if (completed && !paid) color = '#d93025';
 
       const prefix = isRecurring ? '↻ ' : '';
       const notes = row.Notatki ? ' - ' + row.Notatki : '';
@@ -557,14 +606,15 @@
     calendar.addEventSource(events);
   }
 
-  grist.onRecords(records => {
+  grist.onRecords(async records => {
     cachedRecords = records || [];
+    await loadLessonsSeriesData();
     if (calendar) renderEvents(cachedRecords);
-  });
+  }, { includeColumns: 'normal' });
 
   document.addEventListener('DOMContentLoaded', async () => {
     grist.ready({ requiredAccess: 'full' });
-    await loadStudents();
+    await Promise.all([loadStudents(), loadLessonsSeriesData()]);
 
     const isMobile = window.innerWidth < 768;
     const calendarEl = document.getElementById('calendar');
@@ -656,7 +706,7 @@
 
     const badge = document.getElementById('seriesBadge');
     if (seriesId && seriesCount > 1) {
-      badge.textContent = `↻ Lekcja należy do serii (${seriesCount} szt. w kalendarzu)`;
+      badge.textContent = `↻ Lekcja należy do serii (${seriesCount} szt.)`;
       badge.style.display = 'block';
     } else {
       badge.style.display = 'none';
@@ -841,16 +891,11 @@
     }
 
     if (scope === 'future') {
-      const currentRow = cachedRecords.find(r => r.id === rowId);
-      const currentStart = currentRow ? parseDateValue(currentRow.Data_rozpoczecia) : null;
-      if (!currentStart) return [rowId];
+      const currentRow = seriesRows.find(r => Number(r.id) === rowId);
+      if (!currentRow || currentRow.startTs === null) return [rowId];
 
-      const currentTs = currentStart.getTime();
       return seriesRows
-        .filter(r => {
-          const d = parseDateValue(r.Data_rozpoczecia);
-          return d && d.getTime() >= currentTs;
-        })
+        .filter(r => r.startTs !== null && r.startTs >= currentRow.startTs)
         .map(r => r.id);
     }
 
@@ -858,10 +903,13 @@
   }
 
   async function onDeleteClick() {
-    const rowId = document.getElementById('editRowId').value;
+    const rowId = Number(document.getElementById('editRowId').value);
     if (!rowId || isBusy) return;
 
-    const seriesId = document.getElementById('editSeriesId').value;
+    await loadLessonsSeriesData();
+    const seriesId = seriesByRowId[rowId] || document.getElementById('editSeriesId').value;
+    document.getElementById('editSeriesId').value = seriesId;
+
     const seriesRows = getSeriesRecords(seriesId);
 
     if (seriesId && seriesRows.length > 1) {
@@ -871,7 +919,7 @@
       document.getElementById('btnDelFuture').textContent = `Usuń tę i przyszłe (${futureIds.length} szt.)`;
       document.getElementById('btnDelAll').textContent = `Usuń całą serię (${allIds.length} szt.)`;
 
-      const settledCount = seriesRows.filter(r => Boolean(r.Zrealizowano) || isRowPaid(r)).length;
+      const settledCount = seriesRows.filter(r => r.completed || r.paid).length;
       const warn = document.getElementById('deleteSeriesWarning');
       if (settledCount > 0) {
         warn.textContent = `Uwaga: w tej serii znajduje się ${settledCount} lekcji oznaczonych jako zrealizowane lub opłacone.`;
@@ -885,7 +933,7 @@
     }
 
     if (confirm('Czy na pewno chcesz usunąć tę lekcję?')) {
-      await removeRecordIds([Number(rowId)]);
+      await removeRecordIds([rowId]);
     }
   }
 
