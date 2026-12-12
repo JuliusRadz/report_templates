@@ -220,6 +220,18 @@
       line-height: 1.4;
     }
 
+    .conflict-list {
+      margin: 6px 0 0 0;
+      padding-left: 18px;
+      max-height: 160px;
+      overflow-y: auto;
+      font-size: 12px;
+      color: #fff;
+    }
+    .conflict-list li {
+      margin-bottom: 4px;
+    }
+
     .checkbox-row {
       display: flex;
       gap: 20px;
@@ -384,6 +396,27 @@
   </div>
 </div>
 
+<!-- Modal edycji serii (UpdateSeries) -->
+<div class="modal-overlay" id="editSeriesModal">
+  <div class="modal-card" style="max-width: 400px;">
+    <div class="modal-header">
+      <span>Edycja lekcji z serii</span>
+      <button class="modal-close" onclick="closeEditSeriesModal()">×</button>
+    </div>
+    <div class="modal-body">
+      <div style="font-size: 13px; color: var(--text-muted); line-height: 1.4;">
+        Ta lekcja należy do cyklu. Wybierz zakres aktualizacji (godziny, uczeń, kwota, płatność, notatka):
+      </div>
+      <div class="warning-box" id="editSeriesWarning"></div>
+      <div class="delete-actions">
+        <button class="btn btn-secondary" id="btnEditSingle" onclick="executeSeriesEdit('single')">Zapisz tylko tę lekcję</button>
+        <button class="btn btn-primary" id="btnEditFuture" onclick="executeSeriesEdit('future')">Zapisz tę i przyszłe</button>
+        <button class="btn btn-secondary" onclick="closeEditSeriesModal()" style="margin-top: 4px; opacity: 0.8;">Anuluj</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- Modal usuwania serii -->
 <div class="modal-overlay" id="deleteSeriesModal">
   <div class="modal-card" style="max-width: 380px;">
@@ -403,6 +436,29 @@
   </div>
 </div>
 
+<!-- Modal kolizji terminów (Overbooking check) -->
+<div class="modal-overlay" id="conflictModal" style="z-index: 10000;">
+  <div class="modal-card" style="max-width: 440px;">
+    <div class="modal-header">
+      <span style="color: #fdd663;">⚠️ Wykryto kolizję terminów</span>
+      <button class="modal-close" onclick="resolveConflictModal(false)">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="warning-box" style="display: block;">
+        Wybrane godziny nakładają się na już zaplanowane zajęcia w kalendarzu:
+        <ul class="conflict-list" id="conflictList"></ul>
+      </div>
+      <div style="font-size: 13px; color: var(--text-muted);">
+        Czy mimo to chcesz zapisać te terminy?
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" onclick="resolveConflictModal(false)">Wróć i popraw</button>
+      <button class="btn btn-warning" onclick="resolveConflictModal(true)">Zapisz mimo kolizji</button>
+    </div>
+  </div>
+</div>
+
 <script>
   let calendar = null;
   let cachedRecords = [];
@@ -413,6 +469,9 @@
   let allPaymentMethods = [];
   let paymentMethodsMap = {};
   let isBusy = false;
+
+  let pendingEditPayload = null;
+  let conflictResolver = null;
 
   // --- Pomocnicze funkcje ---
 
@@ -425,6 +484,16 @@
   function formatShortDate(date) {
     const pad = n => String(n).padStart(2, '0');
     return `${pad(date.getDate())}.${pad(date.getMonth() + 1)}.${date.getFullYear()}`;
+  }
+
+  function formatDateTimeRange(startTs, endTs) {
+    const s = new Date(startTs);
+    const e = new Date(endTs);
+    const pad = n => String(n).padStart(2, '0');
+    const dateStr = `${pad(s.getDate())}.${pad(s.getMonth() + 1)}.${s.getFullYear()}`;
+    const startStr = `${pad(s.getHours())}:${pad(s.getMinutes())}`;
+    const endStr = `${pad(e.getHours())}:${pad(e.getMinutes())}`;
+    return `${dateStr} (${startStr}–${endStr})`;
   }
 
   function parseDateValue(val) {
@@ -472,15 +541,83 @@
     return cachedRecords
       .filter(r => getRowSeriesId(r) === seriesId)
       .map(r => {
-        const d = parseDateValue(r.LessonStartDateTime);
+        const dStart = parseDateValue(r.LessonStartDateTime);
+        const dEnd = parseDateValue(r.LessonEndDateTime) || (dStart ? new Date(dStart.getTime() + 3600000) : null);
         return {
           id: r.id,
           seriesId: seriesId,
-          startTs: d ? d.getTime() : null,
+          startTs: dStart ? dStart.getTime() : null,
+          endTs: dEnd ? dEnd.getTime() : null,
           completed: Boolean(r.IsCompleted),
           paid: Boolean(r.IsPaid)
         };
       });
+  }
+
+  // --- Walidacja kolizji terminów (Overbooking check) ---
+
+  function findOverbookingConflicts(proposedSlots, excludeRowIds = []) {
+    const excludeSet = new Set(excludeRowIds.map(id => Number(id)));
+    const conflicts = [];
+
+    for (const slot of proposedSlots) {
+      const start = slot.startTs;
+      const end = slot.endTs;
+      if (start === null || end === null) continue;
+
+      for (const existing of allLessonsLite) {
+        if (excludeSet.has(Number(existing.id))) continue;
+        if (existing.startTs === null || existing.endTs === null) continue;
+
+        if (start < existing.endTs && end > existing.startTs) {
+          conflicts.push({
+            proposedStart: start,
+            proposedEnd: end,
+            existingStart: existing.startTs,
+            existingEnd: existing.endTs,
+            studentName: existing.studentName || 'Inny uczeń'
+          });
+        }
+      }
+    }
+
+    return conflicts;
+  }
+
+  function confirmOverbookingIfNeeded(conflicts) {
+    if (!conflicts || conflicts.length === 0) return Promise.resolve(true);
+
+    const listEl = document.getElementById('conflictList');
+    listEl.innerHTML = '';
+
+    const maxVisible = 15;
+    conflicts.slice(0, maxVisible).forEach(c => {
+      const li = document.createElement('li');
+      li.textContent = `${formatDateTimeRange(c.proposedStart, c.proposedEnd)} — kolizja z: ${c.studentName} (${formatDateTimeRange(c.existingStart, c.existingEnd)})`;
+      listEl.appendChild(li);
+    });
+
+    if (conflicts.length > maxVisible) {
+      const li = document.createElement('li');
+      li.style.color = '#fdd663';
+      li.textContent = `...oraz ${conflicts.length - maxVisible} kolejnych kolizji.`;
+      listEl.appendChild(li);
+    }
+
+    document.getElementById('conflictModal').classList.add('active');
+
+    return new Promise(resolve => {
+      conflictResolver = resolve;
+    });
+  }
+
+  function resolveConflictModal(proceed) {
+    document.getElementById('conflictModal').classList.remove('active');
+    if (conflictResolver) {
+      const fn = conflictResolver;
+      conflictResolver = null;
+      fn(proceed);
+    }
   }
 
   // --- Pobieranie danych ---
@@ -491,8 +628,11 @@
       const ids = table.id || [];
       const seriesCol = table.SeriesId || [];
       const startCol = table.LessonStartDateTime || [];
+      const endCol = table.LessonEndDateTime || [];
       const completedCol = table.IsCompleted || [];
       const paidCol = table.IsPaid || [];
+      const studentIdCol = table.StudentId || [];
+      const fullNameCol = table.FullNameText || [];
 
       allLessonsLite = [];
       seriesByRowId = {};
@@ -500,16 +640,23 @@
       for (let i = 0; i < ids.length; i++) {
         const id = ids[i];
         const sid = seriesCol[i] ? String(seriesCol[i]).trim() : '';
-        const d = parseDateValue(startCol[i]);
+        const dStart = parseDateValue(startCol[i]);
+        const dEnd = parseDateValue(endCol[i]) || (dStart ? new Date(dStart.getTime() + 3600000) : null);
+
+        const resolvedStId = resolveRefId(studentIdCol[i], studentsMap, fullNameCol[i]);
+        const studentName = (fullNameCol[i] ? String(fullNameCol[i]).trim() : '') ||
+          (resolvedStId && studentsMap[resolvedStId] ? studentsMap[resolvedStId].name : 'Lekcja');
 
         if (sid) seriesByRowId[id] = sid;
 
         allLessonsLite.push({
           id: id,
           seriesId: sid,
-          startTs: d ? d.getTime() : null,
+          startTs: dStart ? dStart.getTime() : null,
+          endTs: dEnd ? dEnd.getTime() : null,
           completed: Boolean(completedCol[i]),
-          paid: Boolean(paidCol[i])
+          paid: Boolean(paidCol[i]),
+          studentName: studentName
         });
       }
     } catch (e) {
@@ -668,7 +815,8 @@
 
   document.addEventListener('DOMContentLoaded', async () => {
     grist.ready({ requiredAccess: 'full' });
-    await Promise.all([loadStudents(), loadPaymentMethods(), loadLessonsSeriesData()]);
+    await Promise.all([loadStudents(), loadPaymentMethods()]);
+    await loadLessonsSeriesData();
 
     const isMobile = window.innerWidth < 768;
     const calendarEl = document.getElementById('calendar');
@@ -786,6 +934,11 @@
     document.getElementById('eventModal').classList.remove('active');
   }
 
+  function closeEditSeriesModal() {
+    document.getElementById('editSeriesModal').classList.remove('active');
+    pendingEditPayload = null;
+  }
+
   function closeDeleteSeriesModal() {
     document.getElementById('deleteSeriesModal').classList.remove('active');
   }
@@ -839,7 +992,79 @@
     preview.textContent = `Dodasz ${clamped} lekcji (ostatnia: ${formatShortDate(lastDate)}).`;
   }
 
-  // --- Zapis i edycja ---
+  // --- Zapis i edycja (pojedyncza oraz UpdateSeries) ---
+
+  function buildSeriesEditPlan(payload, scope) {
+    const rowId = Number(payload.editRowId);
+    const seriesId = payload.seriesId;
+    const newStartTs = payload.start.getTime();
+    const newEndTs = payload.end.getTime();
+    const newDurationMs = newEndTs - newStartTs;
+
+    if (scope === 'single' || !seriesId) {
+      return {
+        updates: [{
+          id: rowId,
+          startTs: newStartTs,
+          endTs: newEndTs,
+          fields: {
+            StudentId: payload.studentId,
+            LessonStartDateTime: Math.floor(newStartTs / 1000),
+            LessonEndDateTime: Math.floor(newEndTs / 1000),
+            LessonNotes: payload.notes,
+            Amount: payload.amount,
+            IsCompleted: payload.isCompleted,
+            IsPaid: payload.isPaid,
+            PaymentType: payload.paymentType
+          }
+        }],
+        skippedSettledCount: 0
+      };
+    }
+
+    const seriesRows = getSeriesRecords(seriesId);
+    const anchorRow = seriesRows.find(r => Number(r.id) === rowId);
+    const anchorOrigStartTs = anchorRow && anchorRow.startTs !== null ? anchorRow.startTs : newStartTs;
+    const startDeltaMs = newStartTs - anchorOrigStartTs;
+
+    const futureRows = seriesRows.filter(r => r.startTs !== null && r.startTs >= anchorOrigStartTs);
+    const updates = [];
+    let skippedSettledCount = 0;
+
+    for (const r of futureRows) {
+      const isCurrent = Number(r.id) === rowId;
+      if (!isCurrent && (r.completed || r.paid)) {
+        skippedSettledCount++;
+        continue;
+      }
+
+      const targetStartTs = isCurrent ? newStartTs : (r.startTs + startDeltaMs);
+      const targetEndTs = isCurrent ? newEndTs : (targetStartTs + newDurationMs);
+
+      const fields = {
+        StudentId: payload.studentId,
+        LessonStartDateTime: Math.floor(targetStartTs / 1000),
+        LessonEndDateTime: Math.floor(targetEndTs / 1000),
+        LessonNotes: payload.notes,
+        Amount: payload.amount,
+        PaymentType: payload.paymentType
+      };
+
+      if (isCurrent) {
+        fields.IsCompleted = payload.isCompleted;
+        fields.IsPaid = payload.isPaid;
+      }
+
+      updates.push({
+        id: Number(r.id),
+        startTs: targetStartTs,
+        endTs: targetEndTs,
+        fields: fields
+      });
+    }
+
+    return { updates, skippedSettledCount };
+  }
 
   async function saveLesson() {
     if (isBusy) return;
@@ -876,19 +1101,56 @@
     btnSave.disabled = true;
 
     try {
+      await loadLessonsSeriesData();
+
       if (editRowId) {
-        await grist.docApi.applyUserActions([[
-          'UpdateRecord', 'Lessons', Number(editRowId), {
-            StudentId: studentId,
-            LessonStartDateTime: Math.floor(start.getTime() / 1000),
-            LessonEndDateTime: Math.floor(end.getTime() / 1000),
-            LessonNotes: notes,
-            Amount: amount,
-            IsCompleted: isCompleted,
-            IsPaid: isPaid,
-            PaymentType: paymentType
+        const rowIdNum = Number(editRowId);
+        const seriesId = seriesByRowId[rowIdNum] || document.getElementById('editSeriesId').value;
+        document.getElementById('editSeriesId').value = seriesId;
+
+        const payload = {
+          editRowId: rowIdNum,
+          seriesId: seriesId,
+          studentId: studentId,
+          start: start,
+          end: end,
+          notes: notes,
+          amount: amount,
+          isCompleted: isCompleted,
+          isPaid: isPaid,
+          paymentType: paymentType
+        };
+
+        const seriesRows = getSeriesRecords(seriesId);
+        if (seriesId && seriesRows.length > 1) {
+          const futurePlan = buildSeriesEditPlan(payload, 'future');
+          if (futurePlan.updates.length > 1 || futurePlan.skippedSettledCount > 0) {
+            pendingEditPayload = payload;
+            document.getElementById('btnEditFuture').textContent = `Zapisz tę i przyszłe (${futurePlan.updates.length} szt.)`;
+
+            const warn = document.getElementById('editSeriesWarning');
+            if (futurePlan.skippedSettledCount > 0) {
+              warn.textContent = `Uwaga: pominięto ${futurePlan.skippedSettledCount} przyszłych lekcji, ponieważ są już oznaczone jako zrealizowane lub opłacone.`;
+              warn.style.display = 'block';
+            } else {
+              warn.style.display = 'none';
+            }
+
+            document.getElementById('editSeriesModal').classList.add('active');
+            return;
           }
-        ]]);
+        }
+
+        // Pojedyncza edycja
+        const singlePlan = buildSeriesEditPlan(payload, 'single');
+        const conflicts = findOverbookingConflicts(singlePlan.updates, [rowIdNum]);
+        const proceed = await confirmOverbookingIfNeeded(conflicts);
+        if (!proceed) return;
+
+        await grist.docApi.applyUserActions(
+          singlePlan.updates.map(u => ['UpdateRecord', 'Lessons', u.id, u.fields])
+        );
+        closeModal();
       } else {
         let repeatCount = parseInt(document.getElementById('repeatCount').value, 10) || 1;
         if (repeatCount < 1) repeatCount = 1;
@@ -896,15 +1158,21 @@
         const intervalDays = parseInt(document.getElementById('repeatInterval').value, 10) || 7;
         const seriesId = repeatCount > 1 ? generateSeriesId() : null;
 
+        const proposedSlots = [];
         const actions = [];
+
         for (let i = 0; i < repeatCount; i++) {
           const curStart = addDaysPreservingTime(start, i * intervalDays);
           const curEnd = addDaysPreservingTime(end, i * intervalDays);
+          const startTs = curStart.getTime();
+          const endTs = curEnd.getTime();
+
+          proposedSlots.push({ startTs, endTs });
 
           const fields = {
             StudentId: studentId,
-            LessonStartDateTime: Math.floor(curStart.getTime() / 1000),
-            LessonEndDateTime: Math.floor(curEnd.getTime() / 1000),
+            LessonStartDateTime: Math.floor(startTs / 1000),
+            LessonEndDateTime: Math.floor(endTs / 1000),
             LessonNotes: notes,
             Amount: amount,
             IsCompleted: i === 0 ? isCompleted : false,
@@ -919,10 +1187,13 @@
           actions.push(['AddRecord', 'Lessons', null, fields]);
         }
 
-        await grist.docApi.applyUserActions(actions);
-      }
+        const conflicts = findOverbookingConflicts(proposedSlots);
+        const proceed = await confirmOverbookingIfNeeded(conflicts);
+        if (!proceed) return;
 
-      closeModal();
+        await grist.docApi.applyUserActions(actions);
+        closeModal();
+      }
     } catch (e) {
       const msg = e && e.message ? e.message : String(e);
       if (msg.includes('SeriesId')) {
@@ -933,6 +1204,38 @@
     } finally {
       isBusy = false;
       btnSave.disabled = false;
+    }
+  }
+
+  async function executeSeriesEdit(scope) {
+    if (isBusy || !pendingEditPayload) return;
+
+    const payload = pendingEditPayload;
+    isBusy = true;
+
+    try {
+      await loadLessonsSeriesData();
+      const plan = buildSeriesEditPlan(payload, scope);
+      if (plan.updates.length === 0) {
+        closeEditSeriesModal();
+        closeModal();
+        return;
+      }
+
+      const excludeIds = plan.updates.map(u => u.id);
+      const conflicts = findOverbookingConflicts(plan.updates, excludeIds);
+      const proceed = await confirmOverbookingIfNeeded(conflicts);
+      if (!proceed) return;
+
+      const actions = plan.updates.map(u => ['UpdateRecord', 'Lessons', u.id, u.fields]);
+      await grist.docApi.applyUserActions(actions);
+
+      closeEditSeriesModal();
+      closeModal();
+    } catch (e) {
+      alert('Błąd aktualizacji serii: ' + (e && e.message ? e.message : String(e)));
+    } finally {
+      isBusy = false;
     }
   }
 
@@ -1023,23 +1326,35 @@
   // --- Przeciąganie i zmiana długości ---
 
   async function updateEventTimes(info, isResize) {
+    const rowId = Number(info.event.id);
+    const startTs = info.event.start.getTime();
+    const endTs = info.event.end.getTime();
+
+    await loadLessonsSeriesData();
+    const conflicts = findOverbookingConflicts([{ startTs, endTs }], [rowId]);
+    const proceed = await confirmOverbookingIfNeeded(conflicts);
+    if (!proceed) {
+      info.revert();
+      return;
+    }
+
     const fields = {
-      LessonStartDateTime: Math.floor(info.event.start.getTime() / 1000),
-      LessonEndDateTime: Math.floor(info.event.end.getTime() / 1000)
+      LessonStartDateTime: Math.floor(startTs / 1000),
+      LessonEndDateTime: Math.floor(endTs / 1000)
     };
 
     if (isResize) {
       const raw = info.event.extendedProps.raw;
       const studentId = resolveRefId(raw.StudentId, studentsMap, raw.FullNameText);
       if (studentId && studentsMap[studentId]) {
-        const hours = (info.event.end - info.event.start) / 3600000;
+        const hours = (endTs - startTs) / 3600000;
         fields.Amount = Math.round(hours * studentsMap[studentId].rate * 100) / 100;
       }
     }
 
     try {
       await grist.docApi.applyUserActions([[
-        'UpdateRecord', 'Lessons', Number(info.event.id), fields
+        'UpdateRecord', 'Lessons', rowId, fields
       ]]);
     } catch (e) {
       info.revert();
