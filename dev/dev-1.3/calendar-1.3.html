@@ -100,6 +100,11 @@
       font-size: 12px;
     }
 
+    .fc-event-locked {
+      cursor: pointer !important;
+      opacity: 0.92;
+    }
+
     .modal-overlay {
       display: none;
       position: fixed;
@@ -344,7 +349,7 @@
       <input type="hidden" id="editSeriesId" value="">
 
       <div class="lock-banner" id="lockBanner">
-        <span>🔒 Lekcja zrealizowana lub opłacona. Edycja finansów i terminu jest zablokowana.</span>
+        <span>🔒 Lekcja zrealizowana lub opłacona. Edycja jest zablokowana.</span>
         <button type="button" class="btn btn-warning btn-sm" onclick="unlockHistoryRecord()">Odblokuj</button>
       </div>
 
@@ -497,16 +502,19 @@
 
   let calendar = null;
   let cachedRecords = [];
-  let activeLessonsIndex = []; // Okno czasowe dla kolizji + aktywne serie
-  let seriesIndexById = {};    // Mapa: seriesId -> tablica rekordów serii
-  let seriesByRowId = {};      // Mapa: rowId -> seriesId
-  let isIndexDirty = true;     // Flaga unieważniania pamięci podręcznej
+  let activeLessonsIndex = [];
+  let lessonsById = {};
+  let seriesIndexById = {};
+  let seriesByRowId = {};
+  let isIndexDirty = true;
 
   let allStudents = [];
   let studentsMap = {};
   let allPaymentMethods = [];
   let paymentMethodsMap = {};
   let isBusy = false;
+  let isDraggingOrResizing = false;
+  let pendingRenderAfterDrag = false;
   let isHistoryUnlocked = false;
 
   let pendingEditPayload = null;
@@ -556,7 +564,6 @@
     );
     let correctedTs = utcGuess - (actualAsUtc - utcGuess);
 
-    // Weryfikacja drugiej iteracji dla dokładnego momentu przejścia DST
     const verifyParts = getWarsawParts(correctedTs);
     const verifyAsUtc = Date.UTC(
       verifyParts.year,
@@ -622,14 +629,12 @@
     return isNaN(d.getTime()) ? null : d;
   }
 
-  // Zachowuje lokalną godzinę w strefie Europe/Warsaw mimo zmiany czasu (DST)
   function addDaysPreservingWarsawTime(baseDateOrTs, days) {
     const p = getWarsawParts(baseDateOrTs);
     if (!p) return null;
     return makeWarsawDate(p.year, p.month, p.day + days, p.hour, p.minute, p.second);
   }
 
-  // Przesuwa rekord z zachowaniem różnicy dni względem kotwicy oraz nowej godziny lokalnej w Europe/Warsaw
   function applyWarsawWallTimeShift(origRecStartTs, anchorOrigStartTs, newAnchorStartTs, durationMs) {
     const origP = getWarsawParts(origRecStartTs);
     const anchorOrigP = getWarsawParts(anchorOrigStartTs);
@@ -671,13 +676,16 @@
 
   function isRecordLocked(row) {
     if (!row) return false;
-    return Boolean(row.IsCompleted) || Boolean(row.IsPaid) || Boolean(row.completed) || Boolean(row.paid);
+    const indexed = lessonsById[Number(row.id)];
+    const completed = Boolean(row.IsCompleted) || Boolean(indexed && indexed.completed);
+    const paid = Boolean(row.IsPaid) || Boolean(indexed && indexed.paid);
+    return completed || paid;
   }
 
   function getRowSeriesId(row) {
     if (!row) return '';
     if (row.SeriesId) return String(row.SeriesId).trim();
-    return seriesByRowId[row.id] || '';
+    return seriesByRowId[Number(row.id)] || '';
   }
 
   function getSeriesRecords(seriesId) {
@@ -690,13 +698,14 @@
       .map(r => {
         const dStart = parseDateValue(r.LessonStartDateTime);
         const dEnd = parseDateValue(r.LessonEndDateTime) || (dStart ? new Date(dStart.getTime() + 3600000) : null);
+        const indexed = lessonsById[Number(r.id)];
         return {
           id: r.id,
           seriesId: seriesId,
           startTs: dStart ? dStart.getTime() : null,
           endTs: dEnd ? dEnd.getTime() : null,
-          completed: Boolean(r.IsCompleted),
-          paid: Boolean(r.IsPaid)
+          completed: Boolean(r.IsCompleted) || Boolean(indexed && indexed.completed),
+          paid: Boolean(r.IsPaid) || Boolean(indexed && indexed.paid)
         };
       });
   }
@@ -782,24 +791,32 @@
     const cutoffTs = Date.now() - (HISTORY_WINDOW_DAYS * 86400000);
 
     activeLessonsIndex = [];
+    lessonsById = {};
     seriesIndexById = {};
     seriesByRowId = {};
 
     for (let i = 0; i < ids.length; i++) {
-      const id = ids[i];
+      const id = Number(ids[i]);
       const sid = seriesCol[i] ? String(seriesCol[i]).trim() : '';
       const dStart = parseDateValue(startCol[i]);
       const startTs = dStart ? dStart.getTime() : null;
+      const completed = Boolean(completedCol[i]);
+      const paid = Boolean(paidCol[i]);
 
-      // Pomijamy archiwalne pojedyncze rekordy spoza okna 180 dni, aby nie obciążać pamięci przy tysiącach lekcji
+      // Zawsze zapisujemy lekki status blokady dla wszystkich rekordów (O(1) lookup)
+      lessonsById[id] = {
+        id: id,
+        seriesId: sid,
+        completed: completed,
+        paid: paid
+      };
+
       if (!sid && startTs !== null && startTs < cutoffTs) {
         continue;
       }
 
       const dEnd = parseDateValue(endCol[i]) || (startTs !== null ? new Date(startTs + 3600000) : null);
       const endTs = dEnd ? dEnd.getTime() : null;
-      const completed = Boolean(completedCol[i]);
-      const paid = Boolean(paidCol[i]);
 
       const resolvedStId = resolveRefId(studentIdCol[i], studentsMap, fullNameCol[i]);
       const studentName = (fullNameCol[i] ? String(fullNameCol[i]).trim() : '') ||
@@ -830,7 +847,7 @@
   }
 
   async function ensureLessonsIndexFresh(force = false) {
-    if (!force && !isIndexDirty && activeLessonsIndex.length > 0) {
+    if (!force && !isIndexDirty && Object.keys(lessonsById).length > 0) {
       return;
     }
     try {
@@ -949,8 +966,12 @@
     document.getElementById('endTime').disabled = locked;
     document.getElementById('totalAmount').disabled = locked;
     document.getElementById('payType').disabled = locked;
+    document.getElementById('lessonNotes').disabled = locked;
     document.getElementById('isCompleted').disabled = locked;
     document.getElementById('isPaid').disabled = locked;
+
+    const btnSave = document.getElementById('btnSave');
+    btnSave.disabled = locked;
 
     const btnDelete = document.getElementById('btnDelete');
     if (btnDelete.style.display !== 'none') {
@@ -965,49 +986,90 @@
     applyHistoryLockState(false);
   }
 
-  // --- Renderowanie kalendarza ---
+  // --- Renderowanie kalendarza (bez duplikowania kafelków) ---
 
   function renderEvents(records) {
     if (!calendar || !records) return;
-    const events = [];
+    if (isDraggingOrResizing) {
+      pendingRenderAfterDrag = true;
+      return;
+    }
 
-    records.forEach(row => {
-      const start = parseDateValue(row.LessonStartDateTime);
-      if (!start) return;
+    const activeIds = new Set();
 
-      const end = parseDateValue(row.LessonEndDateTime) || new Date(start.getTime() + 3600000);
-      const completed = Boolean(row.IsCompleted);
-      const paid = Boolean(row.IsPaid);
-      const locked = completed || paid;
+    calendar.batchRendering(() => {
+      records.forEach(row => {
+        const start = parseDateValue(row.LessonStartDateTime);
+        if (!start) return;
 
-      const resolvedStudentId = resolveRefId(row.StudentId, studentsMap, row.FullNameText);
-      const studentName = row.FullNameText || (resolvedStudentId ? studentsMap[resolvedStudentId].name : '') || 'Lekcja';
-      const sid = getRowSeriesId(row);
-      const seriesCount = sid && seriesIndexById[sid] ? seriesIndexById[sid].length : 0;
-      const isRecurring = Boolean(sid && seriesCount > 1);
+        const idStr = String(row.id);
+        activeIds.add(idStr);
 
-      let color = '#5f6368';
-      if (completed && paid) color = '#1e8e3e';
-      else if (completed && !paid) color = '#d93025';
+        const end = parseDateValue(row.LessonEndDateTime) || new Date(start.getTime() + 3600000);
+        const indexed = lessonsById[Number(row.id)];
+        const completed = Boolean(row.IsCompleted) || Boolean(indexed && indexed.completed);
+        const paid = Boolean(row.IsPaid) || Boolean(indexed && indexed.paid);
+        const locked = completed || paid;
 
-      const lockPrefix = locked ? '🔒 ' : '';
-      const seriesPrefix = isRecurring ? '↻ ' : '';
-      const notes = row.LessonNotes ? ' - ' + row.LessonNotes : '';
+        const resolvedStudentId = resolveRefId(row.StudentId, studentsMap, row.FullNameText);
+        const studentName = row.FullNameText || (resolvedStudentId ? studentsMap[resolvedStudentId].name : '') || 'Lekcja';
+        const sid = getRowSeriesId(row);
+        const seriesCount = sid && seriesIndexById[sid] ? seriesIndexById[sid].length : 0;
+        const isRecurring = Boolean(sid && seriesCount > 1);
 
-      events.push({
-        id: String(row.id),
-        title: `${lockPrefix}${seriesPrefix}${studentName}${notes}`,
-        start: start,
-        end: end,
-        editable: !locked,
-        backgroundColor: color,
-        borderColor: color,
-        extendedProps: { raw: row, locked: locked }
+        let color = '#5f6368';
+        if (completed && paid) color = '#1e8e3e';
+        else if (completed && !paid) color = '#d93025';
+
+        const lockPrefix = locked ? '🔒 ' : '';
+        const seriesPrefix = isRecurring ? '↻ ' : '';
+        const notes = row.LessonNotes ? ' - ' + row.LessonNotes : '';
+        const title = `${lockPrefix}${seriesPrefix}${studentName}${notes}`;
+        const classNames = locked ? ['fc-event-locked'] : [];
+
+        const existingEvent = calendar.getEventById(idStr);
+        if (existingEvent) {
+          existingEvent.setProp('title', title);
+          existingEvent.setProp('backgroundColor', color);
+          existingEvent.setProp('borderColor', color);
+          existingEvent.setProp('editable', !locked);
+          existingEvent.setProp('startEditable', !locked);
+          existingEvent.setProp('durationEditable', !locked);
+          existingEvent.setProp('classNames', classNames);
+          existingEvent.setExtendedProp('raw', row);
+          existingEvent.setExtendedProp('locked', locked);
+          if (
+            !existingEvent.start ||
+            existingEvent.start.getTime() !== start.getTime() ||
+            !existingEvent.end ||
+            existingEvent.end.getTime() !== end.getTime()
+          ) {
+            existingEvent.setDates(start, end);
+          }
+        } else {
+          calendar.addEvent({
+            id: idStr,
+            title: title,
+            start: start,
+            end: end,
+            editable: !locked,
+            startEditable: !locked,
+            durationEditable: !locked,
+            classNames: classNames,
+            backgroundColor: color,
+            borderColor: color,
+            extendedProps: { raw: row, locked: locked }
+          });
+        }
+      });
+
+      // Usuwamy z kalendarza tylko te wydarzenia, których nie ma już w rekordach
+      calendar.getEvents().forEach(ev => {
+        if (!activeIds.has(ev.id)) {
+          ev.remove();
+        }
       });
     });
-
-    calendar.removeAllEvents();
-    calendar.addEventSource(events);
   }
 
   grist.onRecords(async records => {
@@ -1015,7 +1077,7 @@
     isIndexDirty = true;
     await ensureLessonsIndexFresh(true);
     if (calendar) renderEvents(cachedRecords);
-  }, { includeColumns: 'normal' });
+  }, { includeColumns: 'all' });
 
   document.addEventListener('DOMContentLoaded', async () => {
     grist.ready({ requiredAccess: 'full' });
@@ -1042,6 +1104,11 @@
       selectable: true,
       selectMirror: true,
       editable: true,
+      eventAllow: function(dropInfo, draggedEvent) {
+        if (!draggedEvent) return false;
+        const raw = draggedEvent.extendedProps && draggedEvent.extendedProps.raw;
+        return !isRecordLocked(raw);
+      },
       defaultTimedEventDuration: '01:00:00',
       snapDuration: '00:30:00',
       longPressDelay: 250,
@@ -1062,11 +1129,58 @@
       eventClick: function(info) {
         openModalForEdit(info.event);
       },
+      eventDragStart: function() {
+        isDraggingOrResizing = true;
+      },
+      eventDragStop: function() {
+        // Stan zostanie zresetowany w eventDrop lub po zakończeniu interakcji
+        setTimeout(() => {
+          if (isDraggingOrResizing && !isBusy) {
+            isDraggingOrResizing = false;
+            if (pendingRenderAfterDrag) {
+              pendingRenderAfterDrag = false;
+              renderEvents(cachedRecords);
+            }
+          }
+        }, 50);
+      },
+      eventResizeStart: function() {
+        isDraggingOrResizing = true;
+      },
+      eventResizeStop: function() {
+        setTimeout(() => {
+          if (isDraggingOrResizing && !isBusy) {
+            isDraggingOrResizing = false;
+            if (pendingRenderAfterDrag) {
+              pendingRenderAfterDrag = false;
+              renderEvents(cachedRecords);
+            }
+          }
+        }, 50);
+      },
       eventDrop: async function(info) {
-        await updateEventTimes(info, false);
+        isDraggingOrResizing = true;
+        try {
+          await updateEventTimes(info, false);
+        } finally {
+          isDraggingOrResizing = false;
+          if (pendingRenderAfterDrag) {
+            pendingRenderAfterDrag = false;
+            renderEvents(cachedRecords);
+          }
+        }
       },
       eventResize: async function(info) {
-        await updateEventTimes(info, true);
+        isDraggingOrResizing = true;
+        try {
+          await updateEventTimes(info, true);
+        } finally {
+          isDraggingOrResizing = false;
+          if (pendingRenderAfterDrag) {
+            pendingRenderAfterDrag = false;
+            renderEvents(cachedRecords);
+          }
+        }
       }
     });
 
@@ -1103,9 +1217,13 @@
 
   function openModalForEdit(event) {
     const raw = event.extendedProps.raw;
+    const indexed = lessonsById[Number(raw.id)];
     const seriesId = getRowSeriesId(raw);
     const seriesCount = getSeriesRecords(seriesId).length;
     const locked = isRecordLocked(raw);
+
+    const completedVal = Boolean(raw.IsCompleted) || Boolean(indexed && indexed.completed);
+    const paidVal = Boolean(raw.IsPaid) || Boolean(indexed && indexed.paid);
 
     document.getElementById('editRowId').value = raw.id;
     document.getElementById('editSeriesId').value = seriesId;
@@ -1129,8 +1247,8 @@
     document.getElementById('startTime').value = toWarsawInputISO(event.start);
     document.getElementById('endTime').value = toWarsawInputISO(event.end);
     document.getElementById('lessonNotes').value = raw.LessonNotes || '';
-    document.getElementById('isCompleted').checked = Boolean(raw.IsCompleted);
-    document.getElementById('isPaid').checked = Boolean(raw.IsPaid);
+    document.getElementById('isCompleted').checked = completedVal;
+    document.getElementById('isPaid').checked = paidVal;
 
     recalculateHours(false);
     document.getElementById('totalAmount').value = (raw.Amount !== null && raw.Amount !== undefined) ? raw.Amount : 0;
@@ -1284,6 +1402,11 @@
     if (isBusy) return;
 
     const editRowId = document.getElementById('editRowId').value;
+    if (editRowId && !isHistoryUnlocked) {
+      alert('Odblokuj lekcję przyciskiem „Odblokuj” przed zapisaniem zmian.');
+      return;
+    }
+
     const studentId = Number(document.getElementById('studentSelect').value);
     if (!studentId) {
       alert('Wybierz ucznia z listy!');
@@ -1355,7 +1478,6 @@
           }
         }
 
-        // Pojedyncza edycja
         const singlePlan = buildSeriesEditPlan(payload, 'single');
         const conflicts = findOverbookingConflicts(singlePlan.updates, [rowIdNum]);
         const proceed = await confirmOverbookingIfNeeded(conflicts);
@@ -1484,6 +1606,11 @@
     const rowId = Number(document.getElementById('editRowId').value);
     if (!rowId || isBusy) return;
 
+    if (!isHistoryUnlocked) {
+      alert('Odblokuj lekcję przyciskiem „Odblokuj”, aby ją usunąć.');
+      return;
+    }
+
     await ensureLessonsIndexFresh(false);
     const seriesId = seriesByRowId[rowId] || document.getElementById('editSeriesId').value;
     document.getElementById('editSeriesId').value = seriesId;
@@ -1555,28 +1682,29 @@
     const startTs = info.event.start.getTime();
     const endTs = info.event.end.getTime();
 
-    await ensureLessonsIndexFresh(false);
-    const conflicts = findOverbookingConflicts([{ startTs, endTs }], [rowId]);
-    const proceed = await confirmOverbookingIfNeeded(conflicts);
-    if (!proceed) {
-      info.revert();
-      return;
-    }
-
-    const fields = {
-      LessonStartDateTime: Math.floor(startTs / 1000),
-      LessonEndDateTime: Math.floor(endTs / 1000)
-    };
-
-    if (isResize) {
-      const studentId = resolveRefId(raw.StudentId, studentsMap, raw.FullNameText);
-      if (studentId && studentsMap[studentId]) {
-        const hours = (endTs - startTs) / 3600000;
-        fields.Amount = Math.round(hours * studentsMap[studentId].rate * 100) / 100;
-      }
-    }
-
+    isBusy = true;
     try {
+      await ensureLessonsIndexFresh(false);
+      const conflicts = findOverbookingConflicts([{ startTs, endTs }], [rowId]);
+      const proceed = await confirmOverbookingIfNeeded(conflicts);
+      if (!proceed) {
+        info.revert();
+        return;
+      }
+
+      const fields = {
+        LessonStartDateTime: Math.floor(startTs / 1000),
+        LessonEndDateTime: Math.floor(endTs / 1000)
+      };
+
+      if (isResize) {
+        const studentId = resolveRefId(raw.StudentId, studentsMap, raw.FullNameText);
+        if (studentId && studentsMap[studentId]) {
+          const hours = (endTs - startTs) / 3600000;
+          fields.Amount = Math.round(hours * studentsMap[studentId].rate * 100) / 100;
+        }
+      }
+
       isIndexDirty = true;
       await grist.docApi.applyUserActions([[
         'UpdateRecord', 'Lessons', rowId, fields
@@ -1584,6 +1712,8 @@
     } catch (e) {
       info.revert();
       alert('Nie udało się zmienić terminu: ' + (e && e.message ? e.message : String(e)));
+    } finally {
+      isBusy = false;
     }
   }
 </script>
