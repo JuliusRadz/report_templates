@@ -178,6 +178,11 @@
       outline: none;
       border-color: var(--primary);
     }
+    .form-control:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+      background: #14141a;
+    }
     .form-row {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -207,6 +212,23 @@
       border-radius: 6px;
       font-size: 12px;
       font-weight: 500;
+    }
+
+    .lock-banner {
+      display: none;
+      background: rgba(227, 116, 0, 0.14);
+      border: 1px solid rgba(227, 116, 0, 0.55);
+      color: #fdd663;
+      padding: 8px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      line-height: 1.4;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .lock-banner.active {
+      display: flex;
     }
 
     .warning-box {
@@ -274,6 +296,11 @@
       border: none;
       text-align: center;
     }
+    .btn-sm {
+      padding: 5px 9px;
+      font-size: 11px;
+      white-space: nowrap;
+    }
     .btn:disabled {
       opacity: 0.5;
       cursor: not-allowed;
@@ -315,6 +342,11 @@
     <div class="modal-body">
       <input type="hidden" id="editRowId" value="">
       <input type="hidden" id="editSeriesId" value="">
+
+      <div class="lock-banner" id="lockBanner">
+        <span>🔒 Lekcja zrealizowana lub opłacona. Edycja finansów i terminu jest zablokowana.</span>
+        <button type="button" class="btn btn-warning btn-sm" onclick="unlockHistoryRecord()">Odblokuj</button>
+      </div>
 
       <div class="series-badge" id="seriesBadge"></div>
 
@@ -460,39 +492,124 @@
 </div>
 
 <script>
+  const APP_TIMEZONE = 'Europe/Warsaw';
+  const HISTORY_WINDOW_DAYS = 180;
+
   let calendar = null;
   let cachedRecords = [];
-  let allLessonsLite = [];
-  let seriesByRowId = {};
+  let activeLessonsIndex = []; // Okno czasowe dla kolizji + aktywne serie
+  let seriesIndexById = {};    // Mapa: seriesId -> tablica rekordów serii
+  let seriesByRowId = {};      // Mapa: rowId -> seriesId
+  let isIndexDirty = true;     // Flaga unieważniania pamięci podręcznej
+
   let allStudents = [];
   let studentsMap = {};
   let allPaymentMethods = [];
   let paymentMethodsMap = {};
   let isBusy = false;
+  let isHistoryUnlocked = false;
 
   let pendingEditPayload = null;
   let conflictResolver = null;
 
-  // --- Pomocnicze funkcje ---
+  // --- Strefa czasowa Europe/Warsaw i odporność na zmianę czasu (DST) ---
 
-  function toLocalISO(date) {
-    if (!date || isNaN(date.getTime())) return '';
-    const pad = n => String(n).padStart(2, '0');
-    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const warsawPartsFormatter = new Intl.DateTimeFormat('en-GB', {
+    timeZone: APP_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false
+  });
+
+  function getWarsawParts(dateOrTs) {
+    const d = dateOrTs instanceof Date ? dateOrTs : new Date(dateOrTs);
+    if (isNaN(d.getTime())) return null;
+    const parts = warsawPartsFormatter.formatToParts(d);
+    const map = {};
+    for (const p of parts) {
+      if (p.type !== 'literal') map[p.type] = Number(p.value);
+    }
+    return {
+      year: map.year,
+      month: map.month,
+      day: map.day,
+      hour: map.hour === 24 ? 0 : map.hour,
+      minute: map.minute,
+      second: map.second
+    };
   }
 
-  function formatShortDate(date) {
+  function makeWarsawDate(year, month, day, hour, minute, second = 0) {
+    const utcGuess = Date.UTC(year, month - 1, day, hour, minute, second);
+    const actualParts = getWarsawParts(utcGuess);
+    const actualAsUtc = Date.UTC(
+      actualParts.year,
+      actualParts.month - 1,
+      actualParts.day,
+      actualParts.hour,
+      actualParts.minute,
+      actualParts.second
+    );
+    let correctedTs = utcGuess - (actualAsUtc - utcGuess);
+
+    // Weryfikacja drugiej iteracji dla dokładnego momentu przejścia DST
+    const verifyParts = getWarsawParts(correctedTs);
+    const verifyAsUtc = Date.UTC(
+      verifyParts.year,
+      verifyParts.month - 1,
+      verifyParts.day,
+      verifyParts.hour,
+      verifyParts.minute,
+      verifyParts.second
+    );
+    correctedTs -= (verifyAsUtc - utcGuess);
+
+    return new Date(correctedTs);
+  }
+
+  function parseDateTimeLocalWarsaw(inputStr) {
+    if (!inputStr) return null;
+    const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(inputStr.trim());
+    if (!m) {
+      const fallback = new Date(inputStr);
+      return isNaN(fallback.getTime()) ? null : fallback;
+    }
+    return makeWarsawDate(
+      Number(m[1]),
+      Number(m[2]),
+      Number(m[3]),
+      Number(m[4]),
+      Number(m[5]),
+      0
+    );
+  }
+
+  function toWarsawInputISO(dateOrTs) {
+    const p = getWarsawParts(dateOrTs);
+    if (!p) return '';
     const pad = n => String(n).padStart(2, '0');
-    return `${pad(date.getDate())}.${pad(date.getMonth() + 1)}.${date.getFullYear()}`;
+    return `${p.year}-${pad(p.month)}-${pad(p.day)}T${pad(p.hour)}:${pad(p.minute)}`;
+  }
+
+  function formatShortDate(dateOrTs) {
+    const p = getWarsawParts(dateOrTs);
+    if (!p) return '';
+    const pad = n => String(n).padStart(2, '0');
+    return `${pad(p.day)}.${pad(p.month)}.${p.year}`;
   }
 
   function formatDateTimeRange(startTs, endTs) {
-    const s = new Date(startTs);
-    const e = new Date(endTs);
+    const s = getWarsawParts(startTs);
+    const e = getWarsawParts(endTs);
+    if (!s || !e) return '';
     const pad = n => String(n).padStart(2, '0');
-    const dateStr = `${pad(s.getDate())}.${pad(s.getMonth() + 1)}.${s.getFullYear()}`;
-    const startStr = `${pad(s.getHours())}:${pad(s.getMinutes())}`;
-    const endStr = `${pad(e.getHours())}:${pad(e.getMinutes())}`;
+    const dateStr = `${pad(s.day)}.${pad(s.month)}.${s.year}`;
+    const startStr = `${pad(s.hour)}:${pad(s.minute)}`;
+    const endStr = `${pad(e.hour)}:${pad(e.minute)}`;
     return `${dateStr} (${startStr}–${endStr})`;
   }
 
@@ -505,10 +622,35 @@
     return isNaN(d.getTime()) ? null : d;
   }
 
-  function addDaysPreservingTime(baseDate, days) {
-    const d = new Date(baseDate.getTime());
-    d.setDate(d.getDate() + days);
-    return d;
+  // Zachowuje lokalną godzinę w strefie Europe/Warsaw mimo zmiany czasu (DST)
+  function addDaysPreservingWarsawTime(baseDateOrTs, days) {
+    const p = getWarsawParts(baseDateOrTs);
+    if (!p) return null;
+    return makeWarsawDate(p.year, p.month, p.day + days, p.hour, p.minute, p.second);
+  }
+
+  // Przesuwa rekord z zachowaniem różnicy dni względem kotwicy oraz nowej godziny lokalnej w Europe/Warsaw
+  function applyWarsawWallTimeShift(origRecStartTs, anchorOrigStartTs, newAnchorStartTs, durationMs) {
+    const origP = getWarsawParts(origRecStartTs);
+    const anchorOrigP = getWarsawParts(anchorOrigStartTs);
+    const newAnchorP = getWarsawParts(newAnchorStartTs);
+
+    const origDayUtc = Date.UTC(origP.year, origP.month - 1, origP.day);
+    const anchorDayUtc = Date.UTC(anchorOrigP.year, anchorOrigP.month - 1, anchorOrigP.day);
+    const dayOffset = Math.round((origDayUtc - anchorDayUtc) / 86400000);
+
+    const targetStart = makeWarsawDate(
+      newAnchorP.year,
+      newAnchorP.month,
+      newAnchorP.day + dayOffset,
+      newAnchorP.hour,
+      newAnchorP.minute,
+      newAnchorP.second
+    );
+    const targetStartTs = targetStart.getTime();
+    const targetEndTs = targetStartTs + durationMs;
+
+    return { startTs: targetStartTs, endTs: targetEndTs };
   }
 
   function generateSeriesId() {
@@ -527,6 +669,11 @@
     return '';
   }
 
+  function isRecordLocked(row) {
+    if (!row) return false;
+    return Boolean(row.IsCompleted) || Boolean(row.IsPaid) || Boolean(row.completed) || Boolean(row.paid);
+  }
+
   function getRowSeriesId(row) {
     if (!row) return '';
     if (row.SeriesId) return String(row.SeriesId).trim();
@@ -535,8 +682,8 @@
 
   function getSeriesRecords(seriesId) {
     if (!seriesId) return [];
-    if (allLessonsLite.length > 0) {
-      return allLessonsLite.filter(r => r.seriesId === seriesId);
+    if (seriesIndexById[seriesId]) {
+      return seriesIndexById[seriesId];
     }
     return cachedRecords
       .filter(r => getRowSeriesId(r) === seriesId)
@@ -565,7 +712,7 @@
       const end = slot.endTs;
       if (start === null || end === null) continue;
 
-      for (const existing of allLessonsLite) {
+      for (const existing of activeLessonsIndex) {
         if (excludeSet.has(Number(existing.id))) continue;
         if (existing.startTs === null || existing.endTs === null) continue;
 
@@ -620,47 +767,77 @@
     }
   }
 
-  // --- Pobieranie danych ---
+  // --- Skalowalne indeksowanie danych (okno czasowe + pamięć podręczna) ---
 
-  async function loadLessonsSeriesData() {
+  function rebuildIndexesFromColumns(tableData) {
+    const ids = tableData.id || [];
+    const seriesCol = tableData.SeriesId || [];
+    const startCol = tableData.LessonStartDateTime || [];
+    const endCol = tableData.LessonEndDateTime || [];
+    const completedCol = tableData.IsCompleted || [];
+    const paidCol = tableData.IsPaid || [];
+    const studentIdCol = tableData.StudentId || [];
+    const fullNameCol = tableData.FullNameText || [];
+
+    const cutoffTs = Date.now() - (HISTORY_WINDOW_DAYS * 86400000);
+
+    activeLessonsIndex = [];
+    seriesIndexById = {};
+    seriesByRowId = {};
+
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      const sid = seriesCol[i] ? String(seriesCol[i]).trim() : '';
+      const dStart = parseDateValue(startCol[i]);
+      const startTs = dStart ? dStart.getTime() : null;
+
+      // Pomijamy archiwalne pojedyncze rekordy spoza okna 180 dni, aby nie obciążać pamięci przy tysiącach lekcji
+      if (!sid && startTs !== null && startTs < cutoffTs) {
+        continue;
+      }
+
+      const dEnd = parseDateValue(endCol[i]) || (startTs !== null ? new Date(startTs + 3600000) : null);
+      const endTs = dEnd ? dEnd.getTime() : null;
+      const completed = Boolean(completedCol[i]);
+      const paid = Boolean(paidCol[i]);
+
+      const resolvedStId = resolveRefId(studentIdCol[i], studentsMap, fullNameCol[i]);
+      const studentName = (fullNameCol[i] ? String(fullNameCol[i]).trim() : '') ||
+        (resolvedStId && studentsMap[resolvedStId] ? studentsMap[resolvedStId].name : 'Lekcja');
+
+      const liteRec = {
+        id: id,
+        seriesId: sid,
+        startTs: startTs,
+        endTs: endTs,
+        completed: completed,
+        paid: paid,
+        studentName: studentName
+      };
+
+      if (sid) {
+        seriesByRowId[id] = sid;
+        if (!seriesIndexById[sid]) seriesIndexById[sid] = [];
+        seriesIndexById[sid].push(liteRec);
+      }
+
+      if (startTs === null || startTs >= cutoffTs) {
+        activeLessonsIndex.push(liteRec);
+      }
+    }
+
+    isIndexDirty = false;
+  }
+
+  async function ensureLessonsIndexFresh(force = false) {
+    if (!force && !isIndexDirty && activeLessonsIndex.length > 0) {
+      return;
+    }
     try {
       const table = await grist.docApi.fetchTable('Lessons');
-      const ids = table.id || [];
-      const seriesCol = table.SeriesId || [];
-      const startCol = table.LessonStartDateTime || [];
-      const endCol = table.LessonEndDateTime || [];
-      const completedCol = table.IsCompleted || [];
-      const paidCol = table.IsPaid || [];
-      const studentIdCol = table.StudentId || [];
-      const fullNameCol = table.FullNameText || [];
-
-      allLessonsLite = [];
-      seriesByRowId = {};
-
-      for (let i = 0; i < ids.length; i++) {
-        const id = ids[i];
-        const sid = seriesCol[i] ? String(seriesCol[i]).trim() : '';
-        const dStart = parseDateValue(startCol[i]);
-        const dEnd = parseDateValue(endCol[i]) || (dStart ? new Date(dStart.getTime() + 3600000) : null);
-
-        const resolvedStId = resolveRefId(studentIdCol[i], studentsMap, fullNameCol[i]);
-        const studentName = (fullNameCol[i] ? String(fullNameCol[i]).trim() : '') ||
-          (resolvedStId && studentsMap[resolvedStId] ? studentsMap[resolvedStId].name : 'Lekcja');
-
-        if (sid) seriesByRowId[id] = sid;
-
-        allLessonsLite.push({
-          id: id,
-          seriesId: sid,
-          startTs: dStart ? dStart.getTime() : null,
-          endTs: dEnd ? dEnd.getTime() : null,
-          completed: Boolean(completedCol[i]),
-          paid: Boolean(paidCol[i]),
-          studentName: studentName
-        });
-      }
+      rebuildIndexesFromColumns(table);
     } catch (e) {
-      console.error('Błąd pobierania indeksów serii:', e);
+      console.error('Błąd pobierania indeksów lekcji:', e);
     }
   }
 
@@ -759,18 +936,40 @@
     }
   }
 
+  // --- Ochrona danych historycznych (blokada / odblokowanie pól) ---
+
+  function applyHistoryLockState(locked) {
+    isHistoryUnlocked = !locked;
+
+    const banner = document.getElementById('lockBanner');
+    banner.classList.toggle('active', locked);
+
+    document.getElementById('studentSelect').disabled = locked;
+    document.getElementById('startTime').disabled = locked;
+    document.getElementById('endTime').disabled = locked;
+    document.getElementById('totalAmount').disabled = locked;
+    document.getElementById('payType').disabled = locked;
+    document.getElementById('isCompleted').disabled = locked;
+    document.getElementById('isPaid').disabled = locked;
+
+    const btnDelete = document.getElementById('btnDelete');
+    if (btnDelete.style.display !== 'none') {
+      btnDelete.disabled = locked;
+    }
+  }
+
+  function unlockHistoryRecord() {
+    if (!confirm('Ta lekcja jest już oznaczona jako zrealizowana lub opłacona. Jej edycja zmieni rozliczenia historyczne.\n\nCzy na pewno chcesz odblokować ją do korekty?')) {
+      return;
+    }
+    applyHistoryLockState(false);
+  }
+
   // --- Renderowanie kalendarza ---
 
   function renderEvents(records) {
     if (!calendar || !records) return;
     const events = [];
-
-    const seriesCounts = {};
-    const sourceForCounts = allLessonsLite.length > 0 ? allLessonsLite : records;
-    sourceForCounts.forEach(row => {
-      const sid = row.seriesId !== undefined ? row.seriesId : getRowSeriesId(row);
-      if (sid) seriesCounts[sid] = (seriesCounts[sid] || 0) + 1;
-    });
 
     records.forEach(row => {
       const start = parseDateValue(row.LessonStartDateTime);
@@ -779,27 +978,31 @@
       const end = parseDateValue(row.LessonEndDateTime) || new Date(start.getTime() + 3600000);
       const completed = Boolean(row.IsCompleted);
       const paid = Boolean(row.IsPaid);
+      const locked = completed || paid;
 
       const resolvedStudentId = resolveRefId(row.StudentId, studentsMap, row.FullNameText);
       const studentName = row.FullNameText || (resolvedStudentId ? studentsMap[resolvedStudentId].name : '') || 'Lekcja';
       const sid = getRowSeriesId(row);
-      const isRecurring = Boolean(sid && seriesCounts[sid] > 1);
+      const seriesCount = sid && seriesIndexById[sid] ? seriesIndexById[sid].length : 0;
+      const isRecurring = Boolean(sid && seriesCount > 1);
 
       let color = '#5f6368';
       if (completed && paid) color = '#1e8e3e';
       else if (completed && !paid) color = '#d93025';
 
-      const prefix = isRecurring ? '↻ ' : '';
+      const lockPrefix = locked ? '🔒 ' : '';
+      const seriesPrefix = isRecurring ? '↻ ' : '';
       const notes = row.LessonNotes ? ' - ' + row.LessonNotes : '';
 
       events.push({
         id: String(row.id),
-        title: `${prefix}${studentName}${notes}`,
+        title: `${lockPrefix}${seriesPrefix}${studentName}${notes}`,
         start: start,
         end: end,
+        editable: !locked,
         backgroundColor: color,
         borderColor: color,
-        extendedProps: { raw: row }
+        extendedProps: { raw: row, locked: locked }
       });
     });
 
@@ -809,20 +1012,22 @@
 
   grist.onRecords(async records => {
     cachedRecords = records || [];
-    await loadLessonsSeriesData();
+    isIndexDirty = true;
+    await ensureLessonsIndexFresh(true);
     if (calendar) renderEvents(cachedRecords);
   }, { includeColumns: 'normal' });
 
   document.addEventListener('DOMContentLoaded', async () => {
     grist.ready({ requiredAccess: 'full' });
     await Promise.all([loadStudents(), loadPaymentMethods()]);
-    await loadLessonsSeriesData();
+    await ensureLessonsIndexFresh(true);
 
     const isMobile = window.innerWidth < 768;
     const calendarEl = document.getElementById('calendar');
 
     calendar = new FullCalendar.Calendar(calendarEl, {
       locale: 'pl',
+      timeZone: 'local',
       initialView: isMobile ? 'timeGridDay' : 'timeGridWeek',
       height: '100%',
       expandRows: true,
@@ -881,10 +1086,12 @@
     document.getElementById('repeatCount').value = '1';
     document.getElementById('repeatInterval').value = '7';
 
+    applyHistoryLockState(false);
+
     populateStudentSelect();
     populatePaymentSelect(null, true);
-    document.getElementById('startTime').value = toLocalISO(start);
-    document.getElementById('endTime').value = toLocalISO(end);
+    document.getElementById('startTime').value = toWarsawInputISO(start);
+    document.getElementById('endTime').value = toWarsawInputISO(end);
     document.getElementById('lessonNotes').value = '';
     document.getElementById('isCompleted').checked = false;
     document.getElementById('isPaid').checked = false;
@@ -898,6 +1105,7 @@
     const raw = event.extendedProps.raw;
     const seriesId = getRowSeriesId(raw);
     const seriesCount = getSeriesRecords(seriesId).length;
+    const locked = isRecordLocked(raw);
 
     document.getElementById('editRowId').value = raw.id;
     document.getElementById('editSeriesId').value = seriesId;
@@ -918,8 +1126,8 @@
 
     populateStudentSelect(studentId);
     populatePaymentSelect(paymentTypeId, false);
-    document.getElementById('startTime').value = toLocalISO(event.start);
-    document.getElementById('endTime').value = toLocalISO(event.end);
+    document.getElementById('startTime').value = toWarsawInputISO(event.start);
+    document.getElementById('endTime').value = toWarsawInputISO(event.end);
     document.getElementById('lessonNotes').value = raw.LessonNotes || '';
     document.getElementById('isCompleted').checked = Boolean(raw.IsCompleted);
     document.getElementById('isPaid').checked = Boolean(raw.IsPaid);
@@ -927,6 +1135,7 @@
     recalculateHours(false);
     document.getElementById('totalAmount').value = (raw.Amount !== null && raw.Amount !== undefined) ? raw.Amount : 0;
 
+    applyHistoryLockState(locked);
     document.getElementById('eventModal').classList.add('active');
   }
 
@@ -950,9 +1159,9 @@
     const endVal = document.getElementById('endTime').value;
 
     if (startVal && endVal) {
-      const start = new Date(startVal);
-      const end = new Date(endVal);
-      if (!isNaN(start) && !isNaN(end) && end > start) {
+      const start = parseDateTimeLocalWarsaw(startVal);
+      const end = parseDateTimeLocalWarsaw(endVal);
+      if (start && end && end > start) {
         const hours = (end - start) / 3600000;
         document.getElementById('hoursCount').value = Math.round(hours * 100) / 100;
       } else {
@@ -982,17 +1191,17 @@
     }
 
     const clamped = Math.min(count, 52);
-    const start = new Date(startVal);
-    if (isNaN(start)) {
+    const start = parseDateTimeLocalWarsaw(startVal);
+    if (!start) {
       preview.textContent = '';
       return;
     }
 
-    const lastDate = addDaysPreservingTime(start, (clamped - 1) * interval);
+    const lastDate = addDaysPreservingWarsawTime(start, (clamped - 1) * interval);
     preview.textContent = `Dodasz ${clamped} lekcji (ostatnia: ${formatShortDate(lastDate)}).`;
   }
 
-  // --- Zapis i edycja (pojedyncza oraz UpdateSeries) ---
+  // --- Zapis i edycja (pojedyncza oraz UpdateSeries odporna na DST) ---
 
   function buildSeriesEditPlan(payload, scope) {
     const rowId = Number(payload.editRowId);
@@ -1025,7 +1234,6 @@
     const seriesRows = getSeriesRecords(seriesId);
     const anchorRow = seriesRows.find(r => Number(r.id) === rowId);
     const anchorOrigStartTs = anchorRow && anchorRow.startTs !== null ? anchorRow.startTs : newStartTs;
-    const startDeltaMs = newStartTs - anchorOrigStartTs;
 
     const futureRows = seriesRows.filter(r => r.startTs !== null && r.startTs >= anchorOrigStartTs);
     const updates = [];
@@ -1038,8 +1246,14 @@
         continue;
       }
 
-      const targetStartTs = isCurrent ? newStartTs : (r.startTs + startDeltaMs);
-      const targetEndTs = isCurrent ? newEndTs : (targetStartTs + newDurationMs);
+      let targetStartTs = newStartTs;
+      let targetEndTs = newEndTs;
+
+      if (!isCurrent) {
+        const shifted = applyWarsawWallTimeShift(r.startTs, anchorOrigStartTs, newStartTs, newDurationMs);
+        targetStartTs = shifted.startTs;
+        targetEndTs = shifted.endTs;
+      }
 
       const fields = {
         StudentId: payload.studentId,
@@ -1076,9 +1290,9 @@
       return;
     }
 
-    const start = new Date(document.getElementById('startTime').value);
-    const end = new Date(document.getElementById('endTime').value);
-    if (isNaN(start) || isNaN(end) || end <= start) {
+    const start = parseDateTimeLocalWarsaw(document.getElementById('startTime').value);
+    const end = parseDateTimeLocalWarsaw(document.getElementById('endTime').value);
+    if (!start || !end || end <= start) {
       alert('Data zakończenia musi być późniejsza niż data rozpoczęcia!');
       return;
     }
@@ -1101,7 +1315,7 @@
     btnSave.disabled = true;
 
     try {
-      await loadLessonsSeriesData();
+      await ensureLessonsIndexFresh(false);
 
       if (editRowId) {
         const rowIdNum = Number(editRowId);
@@ -1147,6 +1361,7 @@
         const proceed = await confirmOverbookingIfNeeded(conflicts);
         if (!proceed) return;
 
+        isIndexDirty = true;
         await grist.docApi.applyUserActions(
           singlePlan.updates.map(u => ['UpdateRecord', 'Lessons', u.id, u.fields])
         );
@@ -1162,8 +1377,8 @@
         const actions = [];
 
         for (let i = 0; i < repeatCount; i++) {
-          const curStart = addDaysPreservingTime(start, i * intervalDays);
-          const curEnd = addDaysPreservingTime(end, i * intervalDays);
+          const curStart = addDaysPreservingWarsawTime(start, i * intervalDays);
+          const curEnd = addDaysPreservingWarsawTime(end, i * intervalDays);
           const startTs = curStart.getTime();
           const endTs = curEnd.getTime();
 
@@ -1191,6 +1406,7 @@
         const proceed = await confirmOverbookingIfNeeded(conflicts);
         if (!proceed) return;
 
+        isIndexDirty = true;
         await grist.docApi.applyUserActions(actions);
         closeModal();
       }
@@ -1214,7 +1430,7 @@
     isBusy = true;
 
     try {
-      await loadLessonsSeriesData();
+      await ensureLessonsIndexFresh(false);
       const plan = buildSeriesEditPlan(payload, scope);
       if (plan.updates.length === 0) {
         closeEditSeriesModal();
@@ -1227,6 +1443,7 @@
       const proceed = await confirmOverbookingIfNeeded(conflicts);
       if (!proceed) return;
 
+      isIndexDirty = true;
       const actions = plan.updates.map(u => ['UpdateRecord', 'Lessons', u.id, u.fields]);
       await grist.docApi.applyUserActions(actions);
 
@@ -1267,7 +1484,7 @@
     const rowId = Number(document.getElementById('editRowId').value);
     if (!rowId || isBusy) return;
 
-    await loadLessonsSeriesData();
+    await ensureLessonsIndexFresh(false);
     const seriesId = seriesByRowId[rowId] || document.getElementById('editSeriesId').value;
     document.getElementById('editSeriesId').value = seriesId;
 
@@ -1314,6 +1531,7 @@
   async function removeRecordIds(ids) {
     isBusy = true;
     try {
+      isIndexDirty = true;
       await grist.docApi.applyUserActions([['BulkRemoveRecord', 'Lessons', ids]]);
       closeModal();
     } catch (e) {
@@ -1326,11 +1544,18 @@
   // --- Przeciąganie i zmiana długości ---
 
   async function updateEventTimes(info, isResize) {
+    const raw = info.event.extendedProps.raw;
+    if (isRecordLocked(raw)) {
+      info.revert();
+      alert('Ta lekcja jest oznaczona jako zrealizowana lub opłacona. Otwórz ją i kliknij „Odblokuj”, aby zmienić termin.');
+      return;
+    }
+
     const rowId = Number(info.event.id);
     const startTs = info.event.start.getTime();
     const endTs = info.event.end.getTime();
 
-    await loadLessonsSeriesData();
+    await ensureLessonsIndexFresh(false);
     const conflicts = findOverbookingConflicts([{ startTs, endTs }], [rowId]);
     const proceed = await confirmOverbookingIfNeeded(conflicts);
     if (!proceed) {
@@ -1344,7 +1569,6 @@
     };
 
     if (isResize) {
-      const raw = info.event.extendedProps.raw;
       const studentId = resolveRefId(raw.StudentId, studentsMap, raw.FullNameText);
       if (studentId && studentsMap[studentId]) {
         const hours = (endTs - startTs) / 3600000;
@@ -1353,6 +1577,7 @@
     }
 
     try {
+      isIndexDirty = true;
       await grist.docApi.applyUserActions([[
         'UpdateRecord', 'Lessons', rowId, fields
       ]]);
