@@ -349,7 +349,7 @@
       <input type="hidden" id="editSeriesId" value="">
 
       <div class="lock-banner" id="lockBanner">
-        <span>🔒 Lekcja zrealizowana lub opłacona. Edycja jest zablokowana.</span>
+        <span>🔒 Lekcja opłacona. Edycja jest zablokowana.</span>
         <button type="button" class="btn btn-warning btn-sm" onclick="unlockHistoryRecord()">Odblokuj</button>
       </div>
 
@@ -674,12 +674,11 @@
     return '';
   }
 
+  // Blokujemy wyłącznie lekcje opłacone — lekcje tylko zrealizowane można edytować (np. oznaczyć płatność)
   function isRecordLocked(row) {
     if (!row) return false;
     const indexed = lessonsById[Number(row.id)];
-    const completed = Boolean(row.IsCompleted) || Boolean(indexed && indexed.completed);
-    const paid = Boolean(row.IsPaid) || Boolean(indexed && indexed.paid);
-    return completed || paid;
+    return Boolean(row.IsPaid) || Boolean(indexed && indexed.paid);
   }
 
   function getRowSeriesId(row) {
@@ -803,7 +802,6 @@
       const completed = Boolean(completedCol[i]);
       const paid = Boolean(paidCol[i]);
 
-      // Zawsze zapisujemy lekki status blokady dla wszystkich rekordów (O(1) lookup)
       lessonsById[id] = {
         id: id,
         seriesId: sid,
@@ -980,13 +978,13 @@
   }
 
   function unlockHistoryRecord() {
-    if (!confirm('Ta lekcja jest już oznaczona jako zrealizowana lub opłacona. Jej edycja zmieni rozliczenia historyczne.\n\nCzy na pewno chcesz odblokować ją do korekty?')) {
+    if (!confirm('Ta lekcja jest już oznaczona jako opłacona. Jej edycja zmieni rozliczenia historyczne.\n\nCzy na pewno chcesz odblokować ją do korekty?')) {
       return;
     }
     applyHistoryLockState(false);
   }
 
-  // --- Renderowanie kalendarza (bez duplikowania kafelków) ---
+  // --- Renderowanie kalendarza ---
 
   function renderEvents(records) {
     if (!calendar || !records) return;
@@ -1009,7 +1007,7 @@
         const indexed = lessonsById[Number(row.id)];
         const completed = Boolean(row.IsCompleted) || Boolean(indexed && indexed.completed);
         const paid = Boolean(row.IsPaid) || Boolean(indexed && indexed.paid);
-        const locked = completed || paid;
+        const locked = paid;
 
         const resolvedStudentId = resolveRefId(row.StudentId, studentsMap, row.FullNameText);
         const studentName = row.FullNameText || (resolvedStudentId ? studentsMap[resolvedStudentId].name : '') || 'Lekcja';
@@ -1020,6 +1018,7 @@
         let color = '#5f6368';
         if (completed && paid) color = '#1e8e3e';
         else if (completed && !paid) color = '#d93025';
+        else if (!completed && paid) color = '#1e8e3e';
 
         const lockPrefix = locked ? '🔒 ' : '';
         const seriesPrefix = isRecurring ? '↻ ' : '';
@@ -1063,7 +1062,6 @@
         }
       });
 
-      // Usuwamy z kalendarza tylko te wydarzenia, których nie ma już w rekordach
       calendar.getEvents().forEach(ev => {
         if (!activeIds.has(ev.id)) {
           ev.remove();
@@ -1133,7 +1131,6 @@
         isDraggingOrResizing = true;
       },
       eventDragStop: function() {
-        // Stan zostanie zresetowany w eventDrop lub po zakończeniu interakcji
         setTimeout(() => {
           if (isDraggingOrResizing && !isBusy) {
             isDraggingOrResizing = false;
@@ -1359,7 +1356,8 @@
 
     for (const r of futureRows) {
       const isCurrent = Number(r.id) === rowId;
-      if (!isCurrent && (r.completed || r.paid)) {
+      // Pomijamy tylko przyszłe lekcje, które są już opłacone
+      if (!isCurrent && r.paid) {
         skippedSettledCount++;
         continue;
       }
@@ -1467,7 +1465,7 @@
 
             const warn = document.getElementById('editSeriesWarning');
             if (futurePlan.skippedSettledCount > 0) {
-              warn.textContent = `Uwaga: pominięto ${futurePlan.skippedSettledCount} przyszłych lekcji, ponieważ są już oznaczone jako zrealizowane lub opłacone.`;
+              warn.textContent = `Uwaga: pominięto ${futurePlan.skippedSettledCount} przyszłych lekcji, ponieważ są już oznaczone jako opłacone.`;
               warn.style.display = 'block';
             } else {
               warn.style.display = 'none';
@@ -1674,7 +1672,7 @@
     const raw = info.event.extendedProps.raw;
     if (isRecordLocked(raw)) {
       info.revert();
-      alert('Ta lekcja jest oznaczona jako zrealizowana lub opłacona. Otwórz ją i kliknij „Odblokuj”, aby zmienić termin.');
+      alert('Ta lekcja jest oznaczona jako opłacona. Otwórz ją i kliknij „Odblokuj”, aby zmienić termin.');
       return;
     }
 
