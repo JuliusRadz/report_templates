@@ -349,7 +349,7 @@
       <input type="hidden" id="editSeriesId" value="">
 
       <div class="lock-banner" id="lockBanner">
-        <span>🔒 Lekcja opłacona. Edycja jest zablokowana.</span>
+        <span>🔒 Lekcja zrealizowana i opłacona. Edycja jest zablokowana.</span>
         <button type="button" class="btn btn-warning btn-sm" onclick="unlockHistoryRecord()">Odblokuj</button>
       </div>
 
@@ -674,11 +674,18 @@
     return '';
   }
 
-  // Blokujemy wyłącznie lekcje opłacone — lekcje tylko zrealizowane można edytować (np. oznaczyć płatność)
-  function isRecordLocked(row) {
-    if (!row) return false;
+  function getRowStatusFlags(row) {
+    if (!row) return { completed: false, paid: false };
     const indexed = lessonsById[Number(row.id)];
-    return Boolean(row.IsPaid) || Boolean(indexed && indexed.paid);
+    const completed = Boolean(row.IsCompleted) || Boolean(indexed && indexed.completed);
+    const paid = Boolean(row.IsPaid) || Boolean(indexed && indexed.paid);
+    return { completed, paid };
+  }
+
+  // Blokujemy lekcję dopiero wtedy, gdy jest jednocześnie zrealizowana I opłacona
+  function isRecordLocked(row) {
+    const { completed, paid } = getRowStatusFlags(row);
+    return completed && paid;
   }
 
   function getRowSeriesId(row) {
@@ -697,14 +704,14 @@
       .map(r => {
         const dStart = parseDateValue(r.LessonStartDateTime);
         const dEnd = parseDateValue(r.LessonEndDateTime) || (dStart ? new Date(dStart.getTime() + 3600000) : null);
-        const indexed = lessonsById[Number(r.id)];
+        const { completed, paid } = getRowStatusFlags(r);
         return {
           id: r.id,
           seriesId: seriesId,
           startTs: dStart ? dStart.getTime() : null,
           endTs: dEnd ? dEnd.getTime() : null,
-          completed: Boolean(r.IsCompleted) || Boolean(indexed && indexed.completed),
-          paid: Boolean(r.IsPaid) || Boolean(indexed && indexed.paid)
+          completed: completed,
+          paid: paid
         };
       });
   }
@@ -978,7 +985,7 @@
   }
 
   function unlockHistoryRecord() {
-    if (!confirm('Ta lekcja jest już oznaczona jako opłacona. Jej edycja zmieni rozliczenia historyczne.\n\nCzy na pewno chcesz odblokować ją do korekty?')) {
+    if (!confirm('Ta lekcja jest już zrealizowana i opłacona. Jej edycja zmieni rozliczenia historyczne.\n\nCzy na pewno chcesz odblokować ją do korekty?')) {
       return;
     }
     applyHistoryLockState(false);
@@ -1004,10 +1011,8 @@
         activeIds.add(idStr);
 
         const end = parseDateValue(row.LessonEndDateTime) || new Date(start.getTime() + 3600000);
-        const indexed = lessonsById[Number(row.id)];
-        const completed = Boolean(row.IsCompleted) || Boolean(indexed && indexed.completed);
-        const paid = Boolean(row.IsPaid) || Boolean(indexed && indexed.paid);
-        const locked = paid;
+        const { completed, paid } = getRowStatusFlags(row);
+        const locked = completed && paid;
 
         const resolvedStudentId = resolveRefId(row.StudentId, studentsMap, row.FullNameText);
         const studentName = row.FullNameText || (resolvedStudentId ? studentsMap[resolvedStudentId].name : '') || 'Lekcja';
@@ -1214,13 +1219,10 @@
 
   function openModalForEdit(event) {
     const raw = event.extendedProps.raw;
-    const indexed = lessonsById[Number(raw.id)];
     const seriesId = getRowSeriesId(raw);
     const seriesCount = getSeriesRecords(seriesId).length;
-    const locked = isRecordLocked(raw);
-
-    const completedVal = Boolean(raw.IsCompleted) || Boolean(indexed && indexed.completed);
-    const paidVal = Boolean(raw.IsPaid) || Boolean(indexed && indexed.paid);
+    const { completed: completedVal, paid: paidVal } = getRowStatusFlags(raw);
+    const locked = completedVal && paidVal;
 
     document.getElementById('editRowId').value = raw.id;
     document.getElementById('editSeriesId').value = seriesId;
@@ -1356,8 +1358,8 @@
 
     for (const r of futureRows) {
       const isCurrent = Number(r.id) === rowId;
-      // Pomijamy tylko przyszłe lekcje, które są już opłacone
-      if (!isCurrent && r.paid) {
+      // Pomijamy przyszłe lekcje, które są już zrealizowane i opłacone
+      if (!isCurrent && r.completed && r.paid) {
         skippedSettledCount++;
         continue;
       }
@@ -1465,7 +1467,7 @@
 
             const warn = document.getElementById('editSeriesWarning');
             if (futurePlan.skippedSettledCount > 0) {
-              warn.textContent = `Uwaga: pominięto ${futurePlan.skippedSettledCount} przyszłych lekcji, ponieważ są już oznaczone jako opłacone.`;
+              warn.textContent = `Uwaga: pominięto ${futurePlan.skippedSettledCount} przyszłych lekcji, ponieważ są już zrealizowane i opłacone.`;
               warn.style.display = 'block';
             } else {
               warn.style.display = 'none';
@@ -1622,10 +1624,10 @@
       document.getElementById('btnDelFuture').textContent = `Usuń tę i przyszłe (${futureIds.length} szt.)`;
       document.getElementById('btnDelAll').textContent = `Usuń całą serię (${allIds.length} szt.)`;
 
-      const settledCount = seriesRows.filter(r => r.completed || r.paid).length;
+      const settledCount = seriesRows.filter(r => r.completed && r.paid).length;
       const warn = document.getElementById('deleteSeriesWarning');
       if (settledCount > 0) {
-        warn.textContent = `Uwaga: w tej serii znajduje się ${settledCount} lekcji oznaczonych jako zrealizowane lub opłacone.`;
+        warn.textContent = `Uwaga: w tej serii znajduje się ${settledCount} lekcji oznaczonych jako zrealizowane i opłacone.`;
         warn.style.display = 'block';
       } else {
         warn.style.display = 'none';
@@ -1672,7 +1674,7 @@
     const raw = info.event.extendedProps.raw;
     if (isRecordLocked(raw)) {
       info.revert();
-      alert('Ta lekcja jest oznaczona jako opłacona. Otwórz ją i kliknij „Odblokuj”, aby zmienić termin.');
+      alert('Ta lekcja jest zrealizowana i opłacona. Otwórz ją i kliknij „Odblokuj”, aby zmienić termin.');
       return;
     }
 
